@@ -12,7 +12,12 @@ the Mac beside it, so an agent can check its work on a real device.
 
 ```
 agent ──MCP/CLI──▶ hub ◀──websocket── browser (WKWebView: iPhone, iPad, Mac, Vision Pro)
+                    ▲
+                    └──websocket── viewer (shows a browser's screencast and sends it input)
 ```
+
+A **viewer** shows someone a browser that runs elsewhere, such as a phone
+showing a Chromium page running on the Mac, and lets them use it.
 
 ## Products
 
@@ -22,6 +27,7 @@ agent ──MCP/CLI──▶ hub ◀──websocket── browser (WKWebView: iP
 | `AgentBrowserScripts` | The page scripts: console and network capture, Web Vitals, element queries, interactions, DOM inspection and storage, as JavaScript resources. |
 | `AgentBrowserClient` | Makes your `WKWebView` a browser: answers the hub's calls and reports page, console and network events. |
 | `AgentBrowserHub` | A reference hub in Swift, with a loopback websocket server. Use it as-is, or as the reference for writing one in another language. |
+| `AgentBrowserViewer` | The viewer side: list a hub's browsers, follow one's page and screencast, and send it calls and input. No WebKit. |
 
 Requires Swift 6 and iOS 18, macOS 15 or visionOS 2.
 
@@ -89,6 +95,28 @@ let review = try await hub.requestReview(url: "https://app.test/checkout", note:
 
 The server listens on loopback only. A browser on another device reaches it
 through a tunnel you already trust, such as an SSH port forward or a VPN.
+
+## A viewer
+
+```swift
+import AgentBrowserViewer
+
+// The hub's /view endpoint, with the same token.
+let viewer = AgentBrowserViewer(transport: WebSocketTransport(hubURL: viewURL, token: token))
+Task { try await viewer.run() }
+
+let browser = try await viewer.subscribe("chromium-1", screencast: ScreencastOptions(maxWidth: 1200))
+for await event in await viewer.events() {
+    if case .frame(_, let frame) = event { /* draw frame.jpeg */ }
+}
+// Coordinates are the page's CSS pixels: scale from the image by metadata.width.
+try await viewer.dispatch(browser.id, InputEvent.click(x: 40, y: 80))
+```
+
+Viewers can call every method except `review` and `close`, which stay with
+the agent. The hub runs each browser's screencast for all its viewers at
+once and drops frames for a slow one, so a phone on a poor connection
+doesn't slow the browser down.
 
 ## Protocol
 
