@@ -9,14 +9,16 @@ let package = Package(
         .library(name: "AgentBrowserScripts", targets: ["AgentBrowserScripts"]),
         .library(name: "AgentBrowserClient", targets: ["AgentBrowserClient"]),
         .library(name: "AgentBrowserHub", targets: ["AgentBrowserHub"]),
+        .library(name: "AgentBrowserViewer", targets: ["AgentBrowserViewer"]),
     ],
     targets: [
         .target(name: "AgentBrowserProtocol"),
         .target(name: "AgentBrowserScripts", resources: [.copy("Resources")]),
         .target(name: "AgentBrowserClient", dependencies: ["AgentBrowserProtocol", "AgentBrowserScripts"]),
         .target(name: "AgentBrowserHub", dependencies: ["AgentBrowserProtocol"]),
+        .target(name: "AgentBrowserViewer", dependencies: ["AgentBrowserProtocol"]),
         .testTarget(name: "AgentBrowserProtocolTests", dependencies: ["AgentBrowserProtocol"]),
-        .testTarget(name: "AgentBrowserHubTests", dependencies: ["AgentBrowserHub", "AgentBrowserProtocol"]),
+        .testTarget(name: "AgentBrowserHubTests", dependencies: ["AgentBrowserHub", "AgentBrowserProtocol", "AgentBrowserViewer"]),
         .testTarget(name: "AgentBrowserClientTests", dependencies: ["AgentBrowserClient", "AgentBrowserProtocol"]),
     ]
 )
