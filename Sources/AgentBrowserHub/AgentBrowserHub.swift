@@ -44,10 +44,13 @@ public actor AgentBrowserHub {
     }
 
     public enum HubError: LocalizedError, Sendable {
-        case noBrowser, unknownBrowser(String), disconnected(String), timedOut(String, String), browser(String)
+        case noBrowser, onlyHeadless, headlessReview(String), unknownBrowser(String), disconnected(String)
+        case timedOut(String, String), browser(String)
         public var errorDescription: String? {
             switch self {
             case .noBrowser: return "No browser is connected."
+            case .onlyHeadless: return "Only headless browsers are connected; name one."
+            case .headlessReview(let b): return "\(b) is headless, so nobody would see a review there."
             case .unknownBrowser(let b): return "No browser \(b) is connected."
             case .disconnected(let b): return "\(b) disconnected."
             case .timedOut(let b, let m): return "\(b) didn't answer \(m) in time."
@@ -152,8 +155,10 @@ public actor AgentBrowserHub {
             if let id = order.last(where: { connections[$0]?.info.identity.name == target }) { return id }
             throw HubError.unknownBrowser(target)
         }
-        guard let id = order.last else { throw HubError.noBrowser }
-        return id
+        // The newest one someone can see: a headless browser is used only by
+        // name, so one agent's doesn't become every agent's default.
+        if let id = order.last(where: { connections[$0]?.info.identity.headless == false }) { return id }
+        throw order.isEmpty ? HubError.noBrowser : HubError.onlyHeadless
     }
 
     // MARK: Calls
@@ -214,8 +219,11 @@ public actor AgentBrowserHub {
 
     /// Shows a page to the user with a note, now if the browser (or any, with
     /// nil) is connected, else queued until one is, for up to reviewTTL.
-    public func requestReview(browser: String? = nil, url: String, note: String) async -> Review {
+    public func requestReview(browser: String? = nil, url: String, note: String) async throws -> Review {
         expireReviews()
+        if let b = browser, let id = try? pick(b), let info = connections[id]?.info, info.identity.headless {
+            throw HubError.headlessReview(info.identity.name)
+        }
         var r = Review(id: "rv-" + UUID().uuidString.prefix(10).lowercased(), url: url, note: note,
                        target: browser ?? "", state: .queued, requestedAt: Date())
         if let id = try? pick(browser) {
@@ -236,7 +244,8 @@ public actor AgentBrowserHub {
     }
 
     private func deliverQueued(to id: String) async {
-        guard let name = connections[id]?.info.identity.name else { return }
+        guard let info = connections[id]?.info, !info.identity.headless else { return }
+        let name = info.identity.name
         for r in reviews where r.state == .queued && (r.target.isEmpty || r.target == name) {
             _ = await deliver(r.id, to: id)
         }

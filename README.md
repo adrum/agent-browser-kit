@@ -84,7 +84,7 @@ try await server.start()
 let info = server.connectionInfo!               // write it where only the user can read it
 
 let page = try await hub.call(method: "navigate", params: ["url": .string("https://app.test/")])
-let review = await hub.requestReview(url: "https://app.test/checkout", note: "Does the total look right?")
+let review = try await hub.requestReview(url: "https://app.test/checkout", note: "Does the total look right?")
 ```
 
 The server listens on loopback only. A browser on another device reaches it

@@ -55,13 +55,18 @@ public final class AgentBrowserClient {
         public var setColorScheme: @MainActor (String) -> Void
         /// Show the web view (an agent opened a page in it).
         public var show: @MainActor (_ forReview: Bool) -> Void
+        /// Tear down a headless browser (the `close` method). nil refuses it,
+        /// as a browser the user is looking at should.
+        public var close: (@MainActor () -> Void)?
 
         public init(setViewport: (@MainActor (Int, Int) -> Viewport)? = nil,
                     setColorScheme: (@MainActor (String) -> Void)? = nil,
-                    show: (@MainActor (Bool) -> Void)? = nil) {
+                    show: (@MainActor (Bool) -> Void)? = nil,
+                    close: (@MainActor () -> Void)? = nil) {
             self.setViewport = setViewport ?? { _, _ in Viewport(width: 0, height: 0) }
             self.setColorScheme = setColorScheme ?? { _ in }
             self.show = show ?? { _ in }
+            self.close = close
         }
     }
 
@@ -310,7 +315,15 @@ public final class AgentBrowserClient {
             if uaChanged, webView.url != nil { webView.reload() }
             return .object(["device": .string(device.id), "width": .number(Double(v.width)),
                             "height": .number(Double(v.height)), "userAgent": .string(device.userAgent ?? "default")])
+        case .close:
+            guard identity.headless, let close = hooks.close else {
+                throw Failure("only a headless browser can be closed; this one is someone's")
+            }
+            // After the answer goes out.
+            Task { try? await Task.sleep(for: .milliseconds(200)); close() }
+            return .object([:])
         case .review:
+            guard !identity.headless else { throw Failure("a headless browser can't show a review; nobody sees it") }
             guard let url = URL(string: str("url")) else { throw Failure("review needs a URL") }
             hooks.show(true)
             emit(.review(url: url, note: str("note")))

@@ -110,3 +110,39 @@ import Testing
         #expect(all.first?.text == "10")
     }
 }
+
+@Suite struct HeadlessTests {
+    @Test func neverPicksAHeadlessBrowserByDefault() async throws {
+        let hub = AgentBrowserHub()
+        let visible = FakeBrowser(name: "Phone")
+        let headless = FakeBrowser(name: "agent-1", headless: true)
+        try await visible.connect(to: hub)
+        try await headless.connect(to: hub)
+        _ = try await hub.call(method: "page_info")
+        #expect(visible.calls.map(\.0) == ["page_info"])
+        #expect(headless.calls.isEmpty)
+        _ = try await hub.call(browser: "agent-1", method: "page_info")
+        #expect(headless.calls.map(\.0) == ["page_info"])
+    }
+
+    @Test func withOnlyHeadlessBrowsersACallNeedsAName() async throws {
+        let hub = AgentBrowserHub()
+        try await FakeBrowser(name: "agent-1", headless: true).connect(to: hub)
+        await #expect(throws: AgentBrowserHub.HubError.self) { _ = try await hub.call(method: "page_info") }
+    }
+
+    @Test func reviewsSkipHeadlessBrowsers() async throws {
+        let hub = AgentBrowserHub()
+        let headless = FakeBrowser(name: "agent-1", headless: true)
+        try await headless.connect(to: hub)
+        await #expect(throws: AgentBrowserHub.HubError.self) {
+            _ = try await hub.requestReview(browser: "agent-1", url: "https://app.test/", note: "")
+        }
+        let queued = try await hub.requestReview(url: "https://app.test/", note: "")
+        #expect(queued.state == .queued)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(headless.calls.isEmpty)
+        try await FakeBrowser(name: "Phone").connect(to: hub)
+        #expect(await eventually { await hub.reviewList(id: queued.id).first?.state == .delivered })
+    }
+}

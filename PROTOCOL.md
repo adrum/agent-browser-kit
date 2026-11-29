@@ -32,6 +32,10 @@ devices reach it through a tunnel.
 `device` is `mac`, `iphone`, `ipad`, `vision` or `other`. `name` should
 survive relaunches: queued reviews are matched to browsers by name.
 
+A browser with no window anyone sees, opened for an agent's own use, adds
+`"headless": true`. Hubs use it only when it's named, never as the default
+browser, and never send it a review.
+
 **result** answers a call, with either `result` or `error`.
 
 ```json
@@ -109,6 +113,7 @@ Results are objects unless noted. "page info" means
 | `clear_site_data` | | `{ cleared }` |
 | `performance` | | navigation timing, Web Vitals (LCP, FCP, CLS, INP), long tasks and resources by type |
 | `block_urls` | `patterns`: URL substrings; empty unblocks | `{ blocking }` |
+| `close` | | empty; then the browser disconnects and goes away. Headless browsers only; others answer with an error |
 
 ### Device presets
 
