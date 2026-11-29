@@ -19,16 +19,20 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
     public var model: String?
     /// True for a browser not on the hub's own machine.
     public var remote: Bool
+    /// True for a browser no one sees, opened for an agent's own use. Hubs
+    /// use it only by name and never send it a review.
+    public var headless: Bool
     public var clientVersion: String?
     public var viewport: Viewport
 
     public init(name: String, device: String, platform: String? = nil, model: String? = nil,
-                remote: Bool = false, clientVersion: String? = nil, viewport: Viewport) {
+                remote: Bool = false, headless: Bool = false, clientVersion: String? = nil, viewport: Viewport) {
         self.name = name
         self.device = device
         self.platform = platform
         self.model = model
         self.remote = remote
+        self.headless = headless
         self.clientVersion = clientVersion
         self.viewport = viewport
     }
@@ -98,6 +102,7 @@ public struct Frame: Codable, Sendable {
     public var platform: String?
     public var model: String?
     public var remote: Bool?
+    public var headless: Bool?
     public var clientVersion: String?
     public var viewport: Viewport?
     // page
@@ -120,6 +125,7 @@ public struct Frame: Codable, Sendable {
         f.protocolVersion = AgentBrowserProtocolVersion.current
         f.name = identity.name; f.device = identity.device; f.platform = identity.platform
         f.model = identity.model; f.remote = identity.remote; f.clientVersion = identity.clientVersion
+        if identity.headless { f.headless = true }
         f.viewport = identity.viewport
         return f
     }
@@ -159,7 +165,7 @@ public struct Frame: Codable, Sendable {
     public var identity: BrowserIdentity? {
         guard type == "hello" else { return nil }
         return BrowserIdentity(name: name ?? "Browser", device: device ?? "other", platform: platform, model: model,
-                               remote: remote ?? false, clientVersion: clientVersion,
+                               remote: remote ?? false, headless: headless ?? false, clientVersion: clientVersion,
                                viewport: viewport ?? Viewport(width: 0, height: 0))
     }
 }
@@ -191,4 +197,5 @@ public enum BrowserMethod: String, CaseIterable, Sendable {
     case setColorScheme = "set_color_scheme", setDevice = "set_device", review
     case dom, element, highlight, storage, setCookie = "set_cookie", deleteCookie = "delete_cookie"
     case editStorage = "edit_storage", clearSiteData = "clear_site_data", performance, blockURLs = "block_urls"
+    case close
 }
