@@ -82,6 +82,9 @@ public final class AgentBrowserClient {
     private var observations: [NSKeyValueObservation] = []
     private var loadWaiters: [CheckedContinuation<Void, Never>] = []
     private var blockList: WKContentRuleList?
+    private var screencast: Task<Void, Never>?
+    private var screencastUnacked: Set<Int> = []
+    private var nextFrame = 0
     private let bridge = ScriptBridge()
 
     public init(identity: BrowserIdentity, hooks: Hooks = Hooks()) {
@@ -143,6 +146,7 @@ public final class AgentBrowserClient {
         defer {
             self.transport = nil
             browserID = nil
+            stopScreencast()
         }
         do {
             var hello = identity
@@ -181,6 +185,8 @@ public final class AgentBrowserClient {
                 emit(.connected(browserID: id))
             }
             pageChanged()
+        case "screencast_ack":
+            if let n = frame.frameId { screencastUnacked.remove(n) }
         case "call":
             guard let id = frame.id else { return }
             let method = frame.method ?? ""
@@ -358,7 +364,17 @@ public final class AgentBrowserClient {
             let patterns = params["patterns"]?.array?.compactMap(\.string).filter { !$0.isEmpty } ?? []
             try await setBlocked(patterns)
             return .object(["blocking": .array(patterns.map(JSONValue.string))])
-        case .screencastStart, .screencastStop, .dispatchInput, nil:
+        case .screencastStart:
+            startScreencast(ScreencastOptions(params: params))
+            return .object([:])
+        case .screencastStop:
+            stopScreencast()
+            return .object([:])
+        case .dispatchInput:
+            let events = try JSONEncoder().encode(params["events"] ?? .array([]))
+            let n = try await run(AgentBrowserScripts.dispatchInput, ["events": String(decoding: events, as: UTF8.self)])
+            return .object(["dispatched": .number(n.double ?? 0)])
+        case nil:
             throw Failure("this browser doesn't support \(method)")
         }
     }
@@ -451,6 +467,80 @@ public final class AgentBrowserClient {
     }
     #else
     private static func pngData(_ image: UIImage) -> Data? { image.pngData() }
+    #endif
+
+    // MARK: Screencast
+
+    /// WebKit has no paint callback, so the screencast samples the view
+    /// about 30 times a second (fewer with everyNthFrame), sends a frame only
+    /// when the image changed (or a second has passed, so new viewers get
+    /// one), and pauses while two frames are unacknowledged.
+    private func startScreencast(_ options: ScreencastOptions) {
+        screencast?.cancel()
+        screencastUnacked = []
+        screencast = Task { [weak self] in await self?.runScreencast(options) }
+    }
+
+    private func stopScreencast() {
+        screencast?.cancel()
+        screencast = nil
+        screencastUnacked = []
+    }
+
+    private func runScreencast(_ options: ScreencastOptions) async {
+        let interval = Duration.milliseconds(33 * max(1, options.everyNthFrame ?? 1))
+        let quality = Double(min(max(options.quality ?? 60, 1), 100)) / 100
+        let clock = ContinuousClock()
+        var last: Data?
+        var lastSent = clock.now - .seconds(10)
+        while !Task.isCancelled {
+            let started = clock.now
+            if screencastUnacked.count < 2, let webView, webView.bounds.width > 0, webView.bounds.height > 0,
+               let (jpeg, metadata) = try? await captureFrame(webView, options, quality),
+               jpeg != last || started - lastSent >= .seconds(1), !Task.isCancelled {
+                nextFrame += 1
+                screencastUnacked.insert(nextFrame)
+                try? await send(.screencastFrame(frameId: nextFrame, data: jpeg.base64EncodedString(), metadata: metadata))
+                last = jpeg
+                lastSent = started
+            }
+            try? await Task.sleep(until: started + interval, clock: clock)
+        }
+    }
+
+    private func captureFrame(_ webView: WKWebView, _ options: ScreencastOptions,
+                              _ quality: Double) async throws -> (Data, ScreencastMetadata) {
+        let size = webView.bounds.size
+        let scale = Self.displayScale(webView)
+        var width = size.width
+        if let w = options.maxWidth, w > 0 { width = min(width, CGFloat(w) / scale) }
+        if let h = options.maxHeight, h > 0 { width = min(width, CGFloat(h) / scale * size.width / size.height) }
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = NSNumber(value: Double(width))
+        config.afterScreenUpdates = false
+        let image = try await webView.takeSnapshot(configuration: config)
+        guard let cg = Self.cgImage(image), let jpeg = Self.jpeg(cg, quality: quality) else {
+            throw Failure("couldn't encode a screencast frame")
+        }
+        let scroll = (try? await webView.evaluateJavaScript("[scrollX, scrollY]") as? [NSNumber])?.map(\.doubleValue) ?? []
+        let metadata = ScreencastMetadata(width: Int(size.width), height: Int(size.height), deviceScaleFactor: Double(scale),
+                                          scrollX: scroll.first ?? 0, scrollY: scroll.last ?? 0)
+        return (jpeg, metadata)
+    }
+
+    private static func jpeg(_ image: CGImage, quality: Double) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
+    }
+
+    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+    private static func cgImage(_ image: NSImage) -> CGImage? { image.cgImage(forProposedRect: nil, context: nil, hints: nil) }
+    private static func displayScale(_ view: WKWebView) -> CGFloat { view.window?.backingScaleFactor ?? 2 }
+    #else
+    private static func cgImage(_ image: UIImage) -> CGImage? { image.cgImage }
+    private static func displayScale(_ view: WKWebView) -> CGFloat { view.traitCollection.displayScale }
     #endif
 
     // MARK: Storage

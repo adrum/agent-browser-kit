@@ -33,6 +33,7 @@ public enum AgentBrowserScripts {
     public static var webStorage: String { load("web-storage") }
     public static var editStorage: String { load("edit-storage") }
     public static var performance: String { load("performance") }
+    public static var dispatchInput: String { load("dispatch-input") }
 
     private static func load(_ name: String) -> String {
         guard let url = Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "Resources"),
