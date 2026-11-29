@@ -66,6 +66,8 @@ public final class AgentBrowserClient {
     }
 
     public var identity: BrowserIdentity
+    /// Settable any time, so hooks that need the web view can be set after
+    /// it exists.
     public var hooks: Hooks
     public private(set) var webView: WKWebView?
     public private(set) var browserID: String?
