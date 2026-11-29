@@ -36,6 +36,10 @@ A browser with no window anyone sees, opened for an agent's own use, adds
 `"headless": true`. Hubs use it only when it's named, never as the default
 browser, and never send it a review.
 
+`engine` names the rendering engine: `webkit` (the default when omitted),
+`chromium`, `webview2` or another lowercase name. A hub passes it on to
+agents and viewers so they can label the browser; it changes nothing else.
+
 **result** answers a call, with either `result` or `error`.
 
 ```json
@@ -51,6 +55,7 @@ browser, and never send it a review.
 | `console` | `level` (`log`, `info`, `warn`, `error`, `debug`), `text` | the page logged |
 | `viewport` | `width`, `height` | the content size changed |
 | `network` | `request` (below) | a request started, then again with the same `id` when it finished |
+| `screencast_frame` | `frameId`, `data`, `metadata` (below) | a screencast is running and the page painted |
 
 A network request:
 
@@ -63,6 +68,21 @@ A network request:
 
 Hubs keep the latest few hundred per browser. They list them without headers
 and bodies, and give the full request on request.
+
+A screencast frame:
+
+```json
+{ "type": "screencast_frame", "frameId": 12, "data": "/9j/4AAQ…",
+  "metadata": { "width": 1280, "height": 800, "deviceScaleFactor": 2,
+                "scrollX": 0, "scrollY": 640, "timestamp": 1764420000123 } }
+```
+
+`data` is a base64 JPEG of the viewport. `width`, `height`, `scrollX` and
+`scrollY` are CSS pixels, so a viewer maps a point on the image to
+`dispatch_input` coordinates by scaling, whatever size the image is.
+`timestamp` is Unix time in milliseconds (CDP's is in seconds).
+`frameId` increases per screencast. A browser keeps at most two frames
+unacknowledged and skips paints until an acknowledgment arrives.
 
 ### Hub → browser
 
@@ -81,6 +101,13 @@ Calls may overlap. Answer each when it's done.
 ```
 
 A browser answers an unknown method with an error result.
+
+**screencast_ack** acknowledges a screencast frame. It's a plain frame, not a
+call, and gets no answer.
+
+```json
+{ "type": "screencast_ack", "frameId": 12 }
+```
 
 ## Methods
 
@@ -114,6 +141,32 @@ Results are objects unless noted. "page info" means
 | `performance` | | navigation timing, Web Vitals (LCP, FCP, CLS, INP), long tasks and resources by type |
 | `block_urls` | `patterns`: URL substrings; empty unblocks | `{ blocking }` |
 | `close` | | empty; then the browser disconnects and goes away. Headless browsers only; others answer with an error |
+| `screencast_start` | `maxWidth`, `maxHeight` (image pixels), `quality` (JPEG, 1–100, default 60), `everyNthFrame` (default 1) | empty; `screencast_frame` events follow. Starting again replaces the settings |
+| `screencast_stop` | | empty |
+| `dispatch_input` | `events`: input events (below), applied in order | `{ dispatched }`, the number applied |
+
+### Input events
+
+Coordinates are CSS pixels relative to the viewport's top left. `modifiers`
+is a bitmask: Alt 1, Control 2, Meta 4, Shift 8. The fields follow the Chrome
+DevTools Protocol's `Input.dispatch*Event`, so a CDP browser maps them
+directly; others synthesize the equivalent DOM events. CDP ignores a key
+down for Enter, Backspace, Tab, the arrows and other non-text keys without a
+virtual key code, so a browser that needs `keyCode` derives it from `key`
+when it's missing.
+
+| `kind` | fields |
+|---|---|
+| `mouse` | `type` (`pressed`, `released`, `moved`), `x`, `y`, `button` (`left`, `middle`, `right`, `none`), `clickCount`, `modifiers` |
+| `wheel` | `x`, `y`, `deltaX`, `deltaY`, `modifiers` |
+| `key` | `type` (`down`, `up`, `char`), `key` (as in `KeyboardEvent.key`), `code`, `keyCode` (optional, the legacy `KeyboardEvent.keyCode`), `text`, `modifiers` |
+| `touch` | `type` (`start`, `move`, `end`, `cancel`), `points`: `[{ id, x, y }]`, `modifiers` |
+
+```json
+{ "type": "call", "id": 9, "method": "dispatch_input", "params": { "events": [
+  { "kind": "mouse", "type": "pressed", "x": 210, "y": 388, "button": "left", "clickCount": 1 },
+  { "kind": "mouse", "type": "released", "x": 210, "y": 388, "button": "left", "clickCount": 1 } ] } }
+```
 
 ### Device presets
 
@@ -145,3 +198,61 @@ not drop one just because no browser is connected:
 
 Review states are `queued`, `delivered`, `expired` and `failed` (the browser
 answered with an error).
+
+## Viewers
+
+A viewer shows a browser to the person and lets them use it: a phone showing
+a Chromium page that runs on the Mac, or a desktop window showing a headless
+browser an agent opened. It's neither a browser nor the agent. It connects to
+the hub at `/view` instead of `/connect`, with the same `?token=`. A hub may
+later issue a separate, revocable token for viewers, so treat the token as
+opaque.
+
+### Viewer → hub
+
+Every request carries a numeric `id`, unique per connection, and gets a
+`result` with the same `id`, carrying either `result` or `error`.
+
+| type | fields | result |
+|---|---|---|
+| `list` | | `{ browsers }` |
+| `subscribe` | `browser`, `screencast` (optional: the `screencast_start` params) | the browser |
+| `unsubscribe` | `browser` | empty |
+| `call` | `browser`, `method`, `params` | the browser's result |
+
+A listed browser:
+
+```json
+{ "id": "br-3f9a1c2b7d4e", "name": "chromium-1", "device": "mac", "platform": "macOS 26.1",
+  "engine": "chromium", "headless": true, "remote": false,
+  "url": "https://app.test/", "title": "App", "loading": false,
+  "viewport": { "width": 1280, "height": 800 } }
+```
+
+`call` names its browser; there's no default for viewers. A viewer may call
+any method except `review` and `close`, which stay with the agent: a headless
+browser belongs to the agent that opened it, and a viewer ends its own
+interest with `unsubscribe`.
+
+### Hub → viewer
+
+- **browsers** `{ browsers }` is sent after connecting and right away when a
+  browser connects or disconnects. Page changes are coalesced into at most
+  one push a second; subscribers still get each `page` event as it happens.
+- Events from a subscribed browser are relayed with `"browser": "<id>"`
+  added: `page`, `console`, `viewport`, `network` (without headers and
+  bodies) and, when the subscription asked for a screencast,
+  `screencast_frame`.
+
+### Screencasts
+
+The hub, not the viewer, runs a browser's screencast. It sends
+`screencast_start` when the first subscriber asks for one, and
+`screencast_stop` when the last such subscriber leaves or disconnects. With
+several subscribers it uses the largest size and quality asked for. It
+acknowledges a frame to the browser once it has written it to at least one
+viewer, or after a second with none, so the browser paints at the fastest
+viewer's pace and never stalls. It keeps only the newest unsent frame for
+each viewer, so a slow viewer drops frames instead of holding the others
+back. Viewers don't send
+`screencast_ack`.
