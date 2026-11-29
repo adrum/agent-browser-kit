@@ -64,6 +64,8 @@ Task {
 try await client.run(WebSocketTransport(hubURL: hubURL, token: token))
 ```
 
+`hooks` can also be set after `init`, once the web view they need exists.
+
 Pick a stable `name`. The hub queues review requests for a browser that's
 away, and gives them to it when it reconnects with that name.
 
