@@ -17,5 +17,6 @@ let package = Package(
         .target(name: "AgentBrowserHub", dependencies: ["AgentBrowserProtocol"]),
         .testTarget(name: "AgentBrowserProtocolTests", dependencies: ["AgentBrowserProtocol"]),
         .testTarget(name: "AgentBrowserHubTests", dependencies: ["AgentBrowserHub", "AgentBrowserProtocol"]),
+        .testTarget(name: "AgentBrowserClientTests", dependencies: ["AgentBrowserClient", "AgentBrowserProtocol"]),
     ]
 )
