@@ -5,7 +5,8 @@ import Network
 
 /// A websocket listener for an AgentBrowserHub, on loopback by default.
 ///
-/// Browsers connect to `ws://127.0.0.1:<port>/connect?token=<token>`. The
+/// Browsers connect to `ws://127.0.0.1:<port>/connect?token=<token>`, and
+/// viewers to `/view` with the same token. The
 /// token is the only check, so keep it where only the user can read it
 /// (`connectionInfo` is the document to write there). A browser on another
 /// machine reaches the hub through a tunnel, such as an SSH port forward or a
@@ -85,7 +86,8 @@ public final class WebSocketHubServer: @unchecked Sendable {
             await socket.respond(status: "400 Bad Request")
             return
         }
-        guard request.path == "/connect", Self.constantTimeEqual(request.query["token"] ?? "", token) else {
+        guard request.path == "/connect" || request.path == "/view",
+              Self.constantTimeEqual(request.query["token"] ?? "", token) else {
             await socket.respond(status: "401 Unauthorized")
             return
         }
@@ -94,7 +96,8 @@ public final class WebSocketHubServer: @unchecked Sendable {
         let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
             "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
         guard (try? await socket.write(Data(response.utf8))) != nil else { return connection.cancel() }
-        await hub.serve(ServerWebSocketTransport(socket))
+        let transport = ServerWebSocketTransport(socket)
+        if request.path == "/view" { await hub.serveViewer(transport) } else { await hub.serve(transport) }
     }
 
     static func randomToken() -> String {

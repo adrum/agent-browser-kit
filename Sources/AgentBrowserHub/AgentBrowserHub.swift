@@ -20,6 +20,11 @@ public actor AgentBrowserHub {
         public var loading = false
         public let connectedAt: Date
         public var lastCommand: Date?
+
+        /// As listed to viewers.
+        public var summary: BrowserSummary {
+            BrowserSummary(id: id, identity: identity, url: url, title: title, loading: loading)
+        }
     }
 
     public struct ConsoleMessage: Codable, Sendable {
@@ -45,7 +50,7 @@ public actor AgentBrowserHub {
 
     public enum HubError: LocalizedError, Sendable {
         case noBrowser, onlyHeadless, headlessReview(String), unknownBrowser(String), disconnected(String)
-        case timedOut(String, String), browser(String)
+        case timedOut(String, String), browser(String), viewerNeedsBrowser, agentOnly(String)
         public var errorDescription: String? {
             switch self {
             case .noBrowser: return "No browser is connected."
@@ -55,6 +60,8 @@ public actor AgentBrowserHub {
             case .disconnected(let b): return "\(b) disconnected."
             case .timedOut(let b, let m): return "\(b) didn't answer \(m) in time."
             case .browser(let message): return message
+            case .viewerNeedsBrowser: return "Name the browser; viewers have no default."
+            case .agentOnly(let m): return "Viewers can't call \(m); it stays with the agent."
             }
         }
     }
@@ -72,9 +79,25 @@ public actor AgentBrowserHub {
         var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
         var console: [ConsoleMessage] = []
         var network: [NetworkRequest] = []
+        /// The screencast the hub is running on this browser, if any.
+        var screencast: ScreencastOptions?
+        /// Screencast frames not yet acknowledged to the browser.
+        var unacked: Set<Int> = []
     }
 
+    private struct Viewer {
+        let outbox: ViewerOutbox
+        /// Browser id → the screencast this viewer asked for (nil: events only).
+        var subscriptions: [String: ScreencastOptions?] = [:]
+    }
+
+    /// How often a page change may refresh viewers' browser lists.
+    public var browserListInterval: Duration = .seconds(1)
+
     private var connections: [String: Connection] = [:]
+    private var viewers: [UUID: Viewer] = [:]
+    private var lastBrowserPush: ContinuousClock.Instant?
+    private var browserPushScheduled = false
     private var order: [String] = []
     private var reviews: [Review] = []
     private var nextCall = 0
@@ -97,6 +120,7 @@ public actor AgentBrowserHub {
         order.append(id)
         try? await transport.send(FrameCoder.encode(.welcome(id: id)))
         onChange?()
+        pushBrowsers()
         Task { await self.deliverQueued(to: id) }
 
         while let text = try? await transport.receive(), let frame = try? FrameCoder.decode(text) {
@@ -107,6 +131,7 @@ public actor AgentBrowserHub {
 
     private func receive(_ f: Frame, from id: String) {
         guard var c = connections[id] else { return }
+        relay(f, from: id)
         switch f.type {
         case "result":
             if case .int(let n)? = f.id, let waiter = c.pending.removeValue(forKey: n) {
@@ -119,6 +144,10 @@ public actor AgentBrowserHub {
             c.info.url = f.url ?? ""; c.info.title = f.title ?? ""; c.info.loading = f.loading ?? false
             connections[id] = c
             onChange?()
+            pushBrowsers(coalesced: true)
+            return
+        case "screencast_frame":
+            frameArrived(f, from: id)
             return
         case "viewport":
             c.info.identity.viewport = Viewport(width: f.width ?? 0, height: f.height ?? 0)
@@ -141,7 +170,9 @@ public actor AgentBrowserHub {
         guard let c = connections.removeValue(forKey: id) else { return }
         order.removeAll { $0 == id }
         for waiter in c.pending.values { waiter.resume(throwing: HubError.disconnected(c.info.identity.name)) }
+        for key in viewers.keys { viewers[key]?.subscriptions[id] = nil }
         onChange?()
+        pushBrowsers()
     }
 
     /// The connected browsers, newest first.
@@ -280,4 +311,217 @@ public actor AgentBrowserHub {
 
     /// For tests: expire as if `now` were later.
     public func expireReviews(asOf now: Date) { expireReviews(now: now) }
+
+    // MARK: Viewers
+
+    /// Runs one viewer's connection until it ends (see PROTOCOL.md, Viewers).
+    public func serveViewer(_ transport: any AgentBrowserTransport) async {
+        let key = UUID()
+        let outbox = ViewerOutbox(transport) { [weak self] browser, frame in
+            Task { await self?.frameWritten(frame, of: browser) }
+        }
+        viewers[key] = Viewer(outbox: outbox)
+        outbox.send(.browserList(browsers().map(\.summary)))
+        while let text = try? await transport.receive(), let frame = try? FrameCoder.decode(text) {
+            handleViewer(frame, from: key)
+        }
+        let watched = viewers.removeValue(forKey: key)?.subscriptions.keys.map { $0 } ?? []
+        for id in watched { updateScreencast(id) }
+    }
+
+    /// How many viewers are connected.
+    public var viewerCount: Int { viewers.count }
+
+    private func handleViewer(_ f: Frame, from key: UUID) {
+        guard let viewer = viewers[key], case .int(let n)? = f.id else { return }
+        let outbox = viewer.outbox
+        func reply(_ result: Result<JSONValue, Error>) {
+            switch result {
+            case .success(let v): outbox.send(.result(id: .int(n), result: v))
+            case .failure(let e): outbox.send(.failure(id: .int(n), error: e.localizedDescription))
+            }
+        }
+        switch f.type {
+        case "list":
+            reply(.success(.object(["browsers": Self.json(browsers().map(\.summary))])))
+        case "subscribe":
+            do {
+                let id = try pickForViewer(f.browser)
+                viewers[key]?.subscriptions[id] = .some(f.screencast)
+                updateScreencast(id)
+                reply(.success(Self.json(connections[id]!.info.summary)))
+            } catch { reply(.failure(error)) }
+        case "unsubscribe":
+            if let id = try? pickForViewer(f.browser) {
+                viewers[key]?.subscriptions[id] = nil
+                updateScreencast(id)
+            }
+            reply(.success(.object([:])))
+        case "call":
+            let method = f.method ?? ""
+            if let m = BrowserMethod(rawValue: method), BrowserMethod.agentOnly.contains(m) {
+                return reply(.failure(HubError.agentOnly(method)))
+            }
+            let id: String
+            do { id = try pickForViewer(f.browser) } catch { return reply(.failure(error)) }
+            let params = f.params?.object ?? [:]
+            Task {
+                do { reply(.success(try await self.call(browser: id, method: method, params: params))) }
+                catch { reply(.failure(error)) }
+            }
+        default:
+            reply(.failure(HubError.browser("unknown request \(f.type)")))
+        }
+    }
+
+    private func pickForViewer(_ browser: String?) throws -> String {
+        guard let browser, !browser.isEmpty else { throw HubError.viewerNeedsBrowser }
+        return try pick(browser)
+    }
+
+    /// Passes a browser's events to the viewers subscribed to it.
+    private func relay(_ f: Frame, from id: String) {
+        guard ["page", "console", "viewport", "network"].contains(f.type) else { return }
+        var out = f.relayed(from: id)
+        out.request = f.request?.summary
+        for v in viewers.values where v.subscriptions[id] != nil { v.outbox.send(out) }
+    }
+
+    /// Sends every viewer the browser list: now, or for page changes at most
+    /// once per browserListInterval.
+    private func pushBrowsers(coalesced: Bool = false) {
+        guard !viewers.isEmpty else { return }
+        let now = ContinuousClock.now
+        if coalesced, let last = lastBrowserPush, now - last < browserListInterval {
+            guard !browserPushScheduled else { return }
+            browserPushScheduled = true
+            let wait = browserListInterval - (now - last)
+            Task {
+                try? await Task.sleep(for: wait)
+                self.browserPushScheduled = false
+                self.pushBrowsers()
+            }
+            return
+        }
+        lastBrowserPush = now
+        let frame = Frame.browserList(browsers().map(\.summary))
+        for v in viewers.values { v.outbox.send(frame) }
+    }
+
+    // MARK: Screencasts
+
+    /// Starts, changes or stops a browser's screencast to suit its viewers.
+    private func updateScreencast(_ id: String) {
+        guard let c = connections[id] else { return }
+        let wanted = viewers.values.compactMap { $0.subscriptions[id] ?? nil }
+            .reduce(nil as ScreencastOptions?) { acc, next in acc.map { $0.merged(with: next) } ?? next }
+        guard wanted != c.screencast else { return }
+        connections[id]?.screencast = wanted
+        if wanted == nil { connections[id]?.unacked = [] }
+        let method = wanted == nil ? BrowserMethod.screencastStop : .screencastStart
+        let params = wanted?.params ?? [:]
+        Task { _ = try? await self.call(browser: id, method: method.rawValue, params: params, timeout: .seconds(10)) }
+    }
+
+    private func frameArrived(_ f: Frame, from id: String) {
+        guard let n = f.frameId else { return }
+        let targets = viewers.values.filter { ($0.subscriptions[id] ?? nil) != nil }
+        guard !targets.isEmpty else { return acknowledge(n, of: id) }
+        connections[id]?.unacked.insert(n)
+        let frame = f.relayed(from: id)
+        for v in targets { v.outbox.sendFrame(frame, browser: id, frameId: n) }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            self.frameTimedOut(n, of: id)
+        }
+    }
+
+    /// A viewer got a frame: the browser may paint the next one. Older frames
+    /// that viewers skipped are acknowledged with it.
+    private func frameWritten(_ n: Int, of id: String) {
+        guard let unacked = connections[id]?.unacked else { return }
+        for m in unacked where m <= n { acknowledge(m, of: id) }
+    }
+
+    private func frameTimedOut(_ n: Int, of id: String) {
+        if connections[id]?.unacked.contains(n) == true { acknowledge(n, of: id) }
+    }
+
+    private func acknowledge(_ n: Int, of id: String) {
+        connections[id]?.unacked.remove(n)
+        guard let transport = connections[id]?.transport, let text = try? FrameCoder.encode(.screencastAck(frameId: n)) else { return }
+        Task { try? await transport.send(text) }
+    }
+
+    private static func json<T: Encodable>(_ value: T) -> JSONValue {
+        guard let data = try? JSONEncoder().encode(value) else { return .null }
+        return (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
+    }
+}
+
+/// One viewer's outgoing frames, written in order by a single writer. Each
+/// browser's screencast keeps only its newest unsent frame, so a slow viewer
+/// skips frames instead of falling behind.
+final class ViewerOutbox: @unchecked Sendable {
+    private let transport: any AgentBrowserTransport
+    private let written: @Sendable (String, Int) -> Void
+    private let lock = NSLock()
+    private var events: [String] = []
+    private var frames: [String: (Int, String)] = [:]
+    private var lastFrame: [String: Int] = [:]
+    private var draining = false
+
+    init(_ transport: any AgentBrowserTransport, written: @escaping @Sendable (_ browser: String, _ frameId: Int) -> Void) {
+        self.transport = transport
+        self.written = written
+    }
+
+    func send(_ frame: Frame) {
+        guard let text = try? FrameCoder.encode(frame) else { return }
+        lock.withLock { events.append(text) }
+        pump()
+    }
+
+    func sendFrame(_ frame: Frame, browser: String, frameId: Int) {
+        guard let text = try? FrameCoder.encode(frame) else { return }
+        lock.withLock {
+            guard frameId > (lastFrame[browser] ?? .min), frameId > (frames[browser]?.0 ?? .min) else { return }
+            frames[browser] = (frameId, text)
+        }
+        pump()
+    }
+
+    private func pump() {
+        let start = lock.withLock { () -> Bool in
+            if draining { return false }
+            draining = true
+            return true
+        }
+        if start { Task { await drain() } }
+    }
+
+    private enum Next { case event(String), frame(String, Int, String), done }
+
+    private func drain() async {
+        while true {
+            let next: Next = lock.withLock {
+                if !events.isEmpty { return .event(events.removeFirst()) }
+                if let (browser, (n, text)) = frames.first {
+                    frames[browser] = nil
+                    lastFrame[browser] = n
+                    return .frame(browser, n, text)
+                }
+                draining = false
+                return .done
+            }
+            switch next {
+            case .event(let text):
+                try? await transport.send(text)
+            case .frame(let browser, let n, let text):
+                if (try? await transport.send(text)) != nil { written(browser, n) }
+            case .done:
+                return
+            }
+        }
+    }
 }
