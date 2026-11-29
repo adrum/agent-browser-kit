@@ -358,7 +358,7 @@ public final class AgentBrowserClient {
             let patterns = params["patterns"]?.array?.compactMap(\.string).filter { !$0.isEmpty } ?? []
             try await setBlocked(patterns)
             return .object(["blocking": .array(patterns.map(JSONValue.string))])
-        case nil:
+        case .screencastStart, .screencastStop, .dispatchInput, nil:
             throw Failure("this browser doesn't support \(method)")
         }
     }
