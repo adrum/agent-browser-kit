@@ -36,7 +36,7 @@ public enum AgentBrowserScripts {
     public static var dispatchInput: String { load("dispatch-input") }
 
     private static func load(_ name: String) -> String {
-        guard let url = Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "Resources"),
+        guard let url = Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "Scripts"),
               let text = try? String(contentsOf: url, encoding: .utf8) else {
             fatalError("AgentBrowserScripts: missing \(name).js")
         }

@@ -13,7 +13,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "AgentBrowserProtocol"),
-        .target(name: "AgentBrowserScripts", resources: [.copy("Resources")]),
+        .target(name: "AgentBrowserScripts", resources: [.copy("Scripts")]),
         .target(name: "AgentBrowserClient", dependencies: ["AgentBrowserProtocol", "AgentBrowserScripts"]),
         .target(name: "AgentBrowserHub", dependencies: ["AgentBrowserProtocol"]),
         .target(name: "AgentBrowserViewer", dependencies: ["AgentBrowserProtocol"]),
