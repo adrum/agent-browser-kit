@@ -22,17 +22,22 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
     /// True for a browser no one sees, opened for an agent's own use. Hubs
     /// use it only by name and never send it a review.
     public var headless: Bool
+    /// The rendering engine: "webkit" (nil means webkit), "chromium",
+    /// "webview2", …
+    public var engine: String?
     public var clientVersion: String?
     public var viewport: Viewport
 
     public init(name: String, device: String, platform: String? = nil, model: String? = nil,
-                remote: Bool = false, headless: Bool = false, clientVersion: String? = nil, viewport: Viewport) {
+                remote: Bool = false, headless: Bool = false, engine: String? = nil, clientVersion: String? = nil,
+                viewport: Viewport) {
         self.name = name
         self.device = device
         self.platform = platform
         self.model = model
         self.remote = remote
         self.headless = headless
+        self.engine = engine
         self.clientVersion = clientVersion
         self.viewport = viewport
     }
@@ -103,6 +108,7 @@ public struct Frame: Codable, Sendable {
     public var model: String?
     public var remote: Bool?
     public var headless: Bool?
+    public var engine: String?
     public var clientVersion: String?
     public var viewport: Viewport?
     // page
@@ -117,6 +123,14 @@ public struct Frame: Codable, Sendable {
     public var height: Int?
     // network
     public var request: NetworkRequest?
+    // screencast_frame / screencast_ack
+    public var frameId: Int?
+    public var data: String?
+    public var metadata: ScreencastMetadata?
+    // viewer frames: the browser a request is for, or an event came from
+    public var browser: String?
+    public var browsers: [BrowserSummary]?
+    public var screencast: ScreencastOptions?
 
     public init(type: String) { self.type = type }
 
@@ -126,6 +140,7 @@ public struct Frame: Codable, Sendable {
         f.name = identity.name; f.device = identity.device; f.platform = identity.platform
         f.model = identity.model; f.remote = identity.remote; f.clientVersion = identity.clientVersion
         if identity.headless { f.headless = true }
+        f.engine = identity.engine
         f.viewport = identity.viewport
         return f
     }
@@ -162,11 +177,49 @@ public struct Frame: Codable, Sendable {
         var f = Frame(type: "network"); f.request = r; return f
     }
 
+    public static func screencastFrame(frameId: Int, data: String, metadata: ScreencastMetadata) -> Frame {
+        var f = Frame(type: "screencast_frame"); f.frameId = frameId; f.data = data; f.metadata = metadata; return f
+    }
+
+    public static func screencastAck(frameId: Int) -> Frame {
+        var f = Frame(type: "screencast_ack"); f.frameId = frameId; return f
+    }
+
+    // Viewer → hub
+
+    public static func list(id: Int) -> Frame {
+        var f = Frame(type: "list"); f.id = .int(id); return f
+    }
+
+    public static func subscribe(id: Int, browser: String, screencast: ScreencastOptions? = nil) -> Frame {
+        var f = Frame(type: "subscribe"); f.id = .int(id); f.browser = browser; f.screencast = screencast; return f
+    }
+
+    public static func unsubscribe(id: Int, browser: String) -> Frame {
+        var f = Frame(type: "unsubscribe"); f.id = .int(id); f.browser = browser; return f
+    }
+
+    /// A viewer's call: like a hub's, but naming the browser it's for.
+    public static func call(id: Int, browser: String, method: String, params: JSONValue?) -> Frame {
+        var f = call(id: id, method: method, params: params); f.browser = browser; return f
+    }
+
+    // Hub → viewer
+
+    public static func browserList(_ browsers: [BrowserSummary]) -> Frame {
+        var f = Frame(type: "browsers"); f.browsers = browsers; return f
+    }
+
+    /// This frame as relayed to a viewer, tagged with its browser.
+    public func relayed(from browser: String) -> Frame {
+        var f = self; f.browser = browser; return f
+    }
+
     public var identity: BrowserIdentity? {
         guard type == "hello" else { return nil }
         return BrowserIdentity(name: name ?? "Browser", device: device ?? "other", platform: platform, model: model,
-                               remote: remote ?? false, headless: headless ?? false, clientVersion: clientVersion,
-                               viewport: viewport ?? Viewport(width: 0, height: 0))
+                               remote: remote ?? false, headless: headless ?? false, engine: engine,
+                               clientVersion: clientVersion, viewport: viewport ?? Viewport(width: 0, height: 0))
     }
 }
 
@@ -198,4 +251,8 @@ public enum BrowserMethod: String, CaseIterable, Sendable {
     case dom, element, highlight, storage, setCookie = "set_cookie", deleteCookie = "delete_cookie"
     case editStorage = "edit_storage", clearSiteData = "clear_site_data", performance, blockURLs = "block_urls"
     case close
+    case screencastStart = "screencast_start", screencastStop = "screencast_stop", dispatchInput = "dispatch_input"
+
+    /// Methods a viewer may not call: they stay with the agent.
+    public static let agentOnly: Set<BrowserMethod> = [.review, .close]
 }
