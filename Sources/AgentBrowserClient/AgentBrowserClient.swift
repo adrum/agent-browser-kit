@@ -1,0 +1,544 @@
+import AgentBrowserProtocol
+import AgentBrowserScripts
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import WebKit
+#if canImport(AppKit)
+import AppKit
+#endif
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Makes a WKWebView a browser that agents can drive through a hub.
+///
+/// The embedder owns everything around it: it creates the web view and its
+/// configuration (data store, proxy), sets the navigation and UI delegates
+/// (certificate trust, new windows), makes the transport, and draws any UI.
+/// The client adds its scripts to the configuration, watches the web view's
+/// loading state by observation (never taking its delegates), answers the
+/// hub's calls, and reports what happens as events.
+///
+///     let config = WKWebViewConfiguration()
+///     client.configure(config)                 // before creating the web view
+///     let webView = WKWebView(frame: .zero, configuration: config)
+///     client.attach(webView)
+///     for await event in client.events() { … } // reviews, page changes, activity
+///     try await client.run(WebSocketTransport(hubURL: url, token: token))  // until it disconnects
+@MainActor
+public final class AgentBrowserClient {
+    /// What the client reports. Each call to `events()` gets every event from
+    /// then on.
+    public enum Event: Sendable {
+        case connected(browserID: String)
+        case disconnected(String?)
+        /// An agent asked the user to look at a page (request_review). The
+        /// client has already loaded it; show the note prominently.
+        case review(url: URL, note: String)
+        case page(url: String, title: String, loading: Bool)
+        /// An agent just called a method ("navigate", "screenshot", …).
+        case activity(method: String)
+        case console(level: String, text: String)
+        case network(NetworkRequest)
+        /// The user picked an element in pick mode (nil when cancelled).
+        case picked(selector: String?)
+    }
+
+    /// Things only the embedder can do. Every hook has a default.
+    public struct Hooks {
+        /// Resize the page to width × height CSS pixels if it can, and return
+        /// the size actually achieved (a phone can't resize: return its size).
+        public var setViewport: @MainActor (Int, Int) -> Viewport
+        /// Force prefers-color-scheme: "dark", "light", or "" for the system's.
+        public var setColorScheme: @MainActor (String) -> Void
+        /// Show the web view (an agent opened a page in it).
+        public var show: @MainActor (_ forReview: Bool) -> Void
+
+        public init(setViewport: (@MainActor (Int, Int) -> Viewport)? = nil,
+                    setColorScheme: (@MainActor (String) -> Void)? = nil,
+                    show: (@MainActor (Bool) -> Void)? = nil) {
+            self.setViewport = setViewport ?? { _, _ in Viewport(width: 0, height: 0) }
+            self.setColorScheme = setColorScheme ?? { _ in }
+            self.show = show ?? { _ in }
+        }
+    }
+
+    public var identity: BrowserIdentity
+    public var hooks: Hooks
+    public private(set) var webView: WKWebView?
+    public private(set) var browserID: String?
+
+    private var transport: (any AgentBrowserTransport)?
+    private var continuations: [UUID: AsyncStream<Event>.Continuation] = [:]
+    private var observations: [NSKeyValueObservation] = []
+    private var loadWaiters: [CheckedContinuation<Void, Never>] = []
+    private var blockList: WKContentRuleList?
+    private let bridge = ScriptBridge()
+
+    public init(identity: BrowserIdentity, hooks: Hooks = Hooks()) {
+        self.identity = identity
+        self.hooks = hooks
+        bridge.client = self
+    }
+
+    // MARK: Setup
+
+    /// Adds the page scripts and their message handlers to a configuration.
+    /// Call it before creating the web view from that configuration.
+    public func configure(_ config: WKWebViewConfiguration) {
+        let ucc = config.userContentController
+        ucc.addUserScript(WKUserScript(source: AgentBrowserScripts.console, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        ucc.addUserScript(WKUserScript(source: AgentBrowserScripts.network, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        ucc.addUserScript(WKUserScript(source: AgentBrowserScripts.vitals, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        for name in [AgentBrowserScripts.Handler.console, AgentBrowserScripts.Handler.network, AgentBrowserScripts.Handler.pick] {
+            ucc.add(bridge, name: name)
+        }
+    }
+
+    /// Starts following a web view made from a configured configuration.
+    public func attach(_ webView: WKWebView) {
+        self.webView = webView
+        let changed: @Sendable (WKWebView) -> Void = { [weak self] _ in
+            Task { @MainActor in self?.pageChanged() }
+        }
+        observations = [
+            webView.observe(\.url) { v, _ in changed(v) },
+            webView.observe(\.title) { v, _ in changed(v) },
+            webView.observe(\.isLoading) { v, _ in changed(v) },
+        ]
+    }
+
+    /// A new stream of events. Finishes when the client is deallocated.
+    public func events() -> AsyncStream<Event> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            continuations[id] = continuation
+            continuation.onTermination = { [weak self] _ in
+                Task { @MainActor in self?.continuations[id] = nil }
+            }
+        }
+    }
+
+    private func emit(_ event: Event) {
+        for c in continuations.values { c.yield(event) }
+    }
+
+    // MARK: Connection
+
+    /// Connects through a transport and answers the hub until the
+    /// connection ends; then returns (or throws its error). Call it again
+    /// with a new transport to reconnect; the hub delivers any reviews that
+    /// queued up meanwhile.
+    public func run(_ transport: any AgentBrowserTransport) async throws {
+        self.transport = transport
+        defer {
+            self.transport = nil
+            browserID = nil
+        }
+        do {
+            var hello = identity
+            if let v = webView?.bounds.size, v.width > 0 { hello.viewport = Viewport(width: Int(v.width), height: Int(v.height)) }
+            try await send(.hello(hello))
+            while true {
+                let frame = try FrameCoder.decode(try await transport.receive())
+                handle(frame)
+            }
+        } catch {
+            emit(.disconnected(error.localizedDescription))
+            await transport.close()
+            throw error
+        }
+    }
+
+    /// Ends the current connection, if any.
+    public func disconnect() async {
+        await transport?.close()
+    }
+
+    private func send(_ frame: Frame) async throws {
+        guard let transport else { throw TransportError.closed }
+        try await transport.send(try FrameCoder.encode(frame))
+    }
+
+    private func sendQuietly(_ frame: Frame) {
+        Task { try? await send(frame) }
+    }
+
+    private func handle(_ frame: Frame) {
+        switch frame.type {
+        case "welcome":
+            if case .string(let id) = frame.id {
+                browserID = id
+                emit(.connected(browserID: id))
+            }
+            pageChanged()
+        case "call":
+            guard let id = frame.id else { return }
+            let method = frame.method ?? ""
+            let params = frame.params?.object ?? [:]
+            emit(.activity(method: method))
+            Task {
+                do {
+                    let result = try await perform(method, params)
+                    try? await send(.result(id: id, result: result))
+                } catch {
+                    try? await send(.failure(id: id, error: error.localizedDescription))
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func pageChanged() {
+        guard let webView else { return }
+        let url = webView.url?.absoluteString ?? "", title = webView.title ?? ""
+        emit(.page(url: url, title: title, loading: webView.isLoading))
+        sendQuietly(.page(url: url, title: title, loading: webView.isLoading))
+        if !webView.isLoading {
+            let waiters = loadWaiters
+            loadWaiters = []
+            waiters.forEach { $0.resume() }
+        }
+    }
+
+    fileprivate func pageReported(_ name: String, _ body: [String: Any]) {
+        switch name {
+        case AgentBrowserScripts.Handler.network:
+            guard let data = try? JSONSerialization.data(withJSONObject: body),
+                  let request = try? JSONDecoder().decode(NetworkRequest.self, from: data) else { return }
+            emit(.network(request))
+            sendQuietly(.network(request))
+        case AgentBrowserScripts.Handler.pick:
+            emit(.picked(selector: (body["selector"] as? String).flatMap { $0.isEmpty ? nil : $0 }))
+        default:
+            let level = body["level"] as? String ?? "log", text = body["text"] as? String ?? ""
+            emit(.console(level: level, text: text))
+            sendQuietly(.console(level: level, text: text))
+        }
+    }
+
+    // MARK: Methods
+
+    public struct Failure: LocalizedError, Sendable {
+        public let message: String
+        public init(_ message: String) { self.message = message }
+        public var errorDescription: String? { message }
+    }
+
+    /// Answers one method (see BrowserMethod). Public so an embedder can run
+    /// the same operations from its own UI.
+    public func perform(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
+        guard let webView else { throw Failure("no web view is attached") }
+        func str(_ k: String) -> String { params[k]?.string ?? "" }
+        switch BrowserMethod(rawValue: method) {
+        case .navigate:
+            guard let url = URL(string: str("url")), url.scheme != nil else {
+                throw Failure("navigate needs a full URL, like https://example.test/")
+            }
+            hooks.show(false)
+            try await load(url)
+            return pageInfo(webView)
+        case .pageInfo:
+            return pageInfo(webView)
+        case .pageContent:
+            let text = try await webView.evaluateJavaScript("document.body ? document.body.innerText : ''") as? String
+            return .object(["url": .string(webView.url?.absoluteString ?? ""), "title": .string(webView.title ?? ""),
+                            "text": .string(text ?? "")])
+        case .evaluate:
+            let value = try await webView.callAsyncJavaScript(str("script"), arguments: [:], contentWorld: .page)
+            return .object(["value": JSONValue(any: value)])
+        case .screenshot:
+            return .object(["png": .string(try await screenshot(fullPage: params["fullPage"]?.bool ?? false))])
+        case .interactions:
+            let actions = try JSONEncoder().encode(params["actions"] ?? .array([]))
+            return .object(["results": try await run(AgentBrowserScripts.interactions, ["actions": String(decoding: actions, as: UTF8.self)])])
+        case .elements:
+            return try await run(AgentBrowserScripts.elements, ["selector": str("selector"), "limit": params["limit"]?.int ?? 200])
+        case .waitFor:
+            let timeout = min(max(params["timeout"]?.int ?? 10_000, 100), 60_000)
+            return try await run(AgentBrowserScripts.waitFor, [
+                "selector": str("selector"), "text": str("text"), "gone": params["gone"]?.bool ?? false,
+                "visible": params["visible"]?.bool ?? true, "timeout": timeout,
+            ])
+        case .history:
+            switch str("action") {
+            case "back":
+                guard webView.canGoBack else { throw Failure("there's no earlier page") }
+                webView.goBack()
+            case "forward":
+                guard webView.canGoForward else { throw Failure("there's no later page") }
+                webView.goForward()
+            case "reload": webView.reload()
+            default: throw Failure("history's action is back, forward or reload")
+            }
+            await waitForLoad()
+            return pageInfo(webView)
+        case .setViewport:
+            let v = hooks.setViewport(params["width"]?.int ?? 0, params["height"]?.int ?? 0)
+            sendQuietly(.viewport(v))
+            return .object(["width": .number(Double(v.width)), "height": .number(Double(v.height))])
+        case .setMedia:
+            let media = str("media")
+            webView.mediaType = media.isEmpty ? nil : media
+            return .object([:])
+        case .setColorScheme:
+            hooks.setColorScheme(str("scheme"))
+            return .object(["scheme": .string(str("scheme").isEmpty ? "system" : str("scheme"))])
+        case .setDevice:
+            // A preset by name, or explicit width/height/userAgent. Only the
+            // user agent is the client's; sizing is the embedder's (a phone
+            // keeps its own size and reports it).
+            let device: DevicePreset
+            if let id = params["preset"]?.string {
+                guard let p = DevicePreset.named(id) else {
+                    throw Failure("no device \(id); use one of \(DevicePreset.all.map(\.id).joined(separator: ", "))")
+                }
+                device = p
+            } else {
+                device = DevicePreset(id: "custom", name: "Custom", width: params["width"]?.int ?? 0,
+                                      height: params["height"]?.int ?? 0, userAgent: params["userAgent"]?.string)
+            }
+            let uaChanged = webView.customUserAgent != device.userAgent
+            webView.customUserAgent = device.userAgent
+            let v = hooks.setViewport(device.width, device.height)
+            sendQuietly(.viewport(v))
+            if uaChanged, webView.url != nil { webView.reload() }
+            return .object(["device": .string(device.id), "width": .number(Double(v.width)),
+                            "height": .number(Double(v.height)), "userAgent": .string(device.userAgent ?? "default")])
+        case .review:
+            guard let url = URL(string: str("url")) else { throw Failure("review needs a URL") }
+            hooks.show(true)
+            emit(.review(url: url, note: str("note")))
+            webView.load(URLRequest(url: url))
+            return .object([:])
+        case .dom:
+            return try await run(AgentBrowserScripts.domTree, ["selector": str("selector"), "depth": params["depth"]?.int ?? 3])
+        case .element:
+            guard !str("selector").isEmpty else { throw Failure("element needs a selector") }
+            let props = params["properties"]?.array?.compactMap(\.string) ?? []
+            return try await run(AgentBrowserScripts.element, ["selector": str("selector"), "properties": props])
+        case .highlight:
+            return try await run(AgentBrowserScripts.highlight, ["selector": str("selector")])
+        case .storage:
+            return try await storage()
+        case .setCookie:
+            try await setCookie(params)
+            return .object([:])
+        case .deleteCookie:
+            let name = str("name"), domain = str("domain")
+            let n = await deleteCookies { $0.name == name && (domain.isEmpty || $0.domain == domain) }
+            return .object(["deleted": .number(Double(n))])
+        case .editStorage:
+            return try await run(AgentBrowserScripts.editStorage, [
+                "area": params["area"]?.string ?? "local", "action": str("action"), "key": str("key"), "value": str("value"),
+            ])
+        case .clearSiteData:
+            return .object(["cleared": .number(Double(await clearSiteData()))])
+        case .performance:
+            return try await run(AgentBrowserScripts.performance, [:])
+        case .blockURLs:
+            let patterns = params["patterns"]?.array?.compactMap(\.string).filter { !$0.isEmpty } ?? []
+            try await setBlocked(patterns)
+            return .object(["blocking": .array(patterns.map(JSONValue.string))])
+        case nil:
+            throw Failure("this browser doesn't support \(method)")
+        }
+    }
+
+    private func pageInfo(_ webView: WKWebView) -> JSONValue {
+        .object([
+            "url": .string(webView.url?.absoluteString ?? ""), "title": .string(webView.title ?? ""),
+            "loading": .bool(webView.isLoading),
+            "viewport": .object(["width": .number(Double(webView.bounds.width)), "height": .number(Double(webView.bounds.height))]),
+        ])
+    }
+
+    /// Runs a function-body script with named arguments.
+    public func run(_ script: String, _ args: [String: Any]) async throws -> JSONValue {
+        guard let webView else { throw Failure("no web view is attached") }
+        return JSONValue(any: try await webView.callAsyncJavaScript(script, arguments: args, contentWorld: .page))
+    }
+
+    /// Starts pick mode in the page; the choice arrives as `.picked`.
+    public func startPick() async {
+        _ = try? await run(AgentBrowserScripts.pick, [:])
+    }
+
+    // MARK: Loading
+
+    private func load(_ url: URL) async throws {
+        webView?.load(URLRequest(url: url))
+        await waitForLoad()
+    }
+
+    /// Waits for the current load to finish (at most a minute).
+    private func waitForLoad() async {
+        try? await Task.sleep(for: .milliseconds(50)) // let the load start
+        guard let webView, webView.isLoading else { return }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            loadWaiters.append(c)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                guard let self else { return }
+                let waiters = self.loadWaiters
+                self.loadWaiters = []
+                waiters.forEach { $0.resume() }
+            }
+        }
+    }
+
+    // MARK: Screenshots
+
+    /// The visible page, or with fullPage the whole page (rendered through a
+    /// PDF of it, which works the same on every platform), as base64 PNG.
+    private func screenshot(fullPage: Bool) async throws -> String {
+        guard let webView else { throw Failure("no web view is attached") }
+        if fullPage {
+            let pdf = try await webView.pdf(configuration: WKPDFConfiguration())
+            guard let png = Self.rasterize(pdf: pdf) else { throw Failure("couldn't render the full page") }
+            return png.base64EncodedString()
+        }
+        let image = try await webView.takeSnapshot(configuration: WKSnapshotConfiguration())
+        guard let png = Self.pngData(image) else { throw Failure("couldn't encode the screenshot") }
+        return png.base64EncodedString()
+    }
+
+    private static func rasterize(pdf: Data, scale: CGFloat = 2) -> Data? {
+        guard let provider = CGDataProvider(data: pdf as CFData), let doc = CGPDFDocument(provider),
+              let page = doc.page(at: 1) else { return nil }
+        let box = page.getBoxRect(.mediaBox)
+        let width = Int(box.width * scale), height = Int(box.height * scale)
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.drawPDFPage(page)
+        guard let cg = ctx.makeImage() else { return nil }
+        return png(cg)
+    }
+
+    private static func png(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, nil)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
+    }
+
+    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+    private static func pngData(_ image: NSImage) -> Data? {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return png(cg)
+    }
+    #else
+    private static func pngData(_ image: UIImage) -> Data? { image.pngData() }
+    #endif
+
+    // MARK: Storage
+
+    private var cookieStore: WKHTTPCookieStore? { webView?.configuration.websiteDataStore.httpCookieStore }
+
+    /// The cookies the current page's host would send or receive.
+    public func cookiesForPage() async -> [HTTPCookie] {
+        guard let store = cookieStore else { return [] }
+        let host = webView?.url?.host?.lowercased() ?? ""
+        let all = await store.allCookies()
+        guard !host.isEmpty else { return all }
+        return all.filter {
+            let d = $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return host == d || host.hasSuffix("." + d)
+        }
+    }
+
+    private func storage() async throws -> JSONValue {
+        var out = try await run(AgentBrowserScripts.webStorage, [:]).object ?? [:]
+        out["cookies"] = .array(await cookiesForPage().map(Self.cookieJSON))
+        return .object(out)
+    }
+
+    public static func cookieJSON(_ c: HTTPCookie) -> JSONValue {
+        var d: [String: JSONValue] = [
+            "name": .string(c.name), "value": .string(c.value), "domain": .string(c.domain), "path": .string(c.path),
+            "secure": .bool(c.isSecure), "httpOnly": .bool(c.isHTTPOnly), "session": .bool(c.isSessionOnly),
+        ]
+        if let e = c.expiresDate { d["expires"] = .string(ISO8601DateFormatter().string(from: e)) }
+        if let s = c.sameSitePolicy { d["sameSite"] = .string(s.rawValue) }
+        return .object(d)
+    }
+
+    private func setCookie(_ p: [String: JSONValue]) async throws {
+        guard let name = p["name"]?.string, !name.isEmpty else { throw Failure("set_cookie needs a name") }
+        var props: [HTTPCookiePropertyKey: Any] = [
+            .name: name, .value: p["value"]?.string ?? "",
+            .domain: (p["domain"]?.string).flatMap { $0.isEmpty ? nil : $0 } ?? (webView?.url?.host ?? ""),
+            .path: (p["path"]?.string).flatMap { $0.isEmpty ? nil : $0 } ?? "/",
+        ]
+        if p["secure"]?.bool == true { props[.secure] = "TRUE" }
+        if p["httpOnly"]?.bool == true { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+        if let s = p["sameSite"]?.string, !s.isEmpty { props[.sameSitePolicy] = s }
+        if let secs = p["expires"]?.double { props[.expires] = Date(timeIntervalSince1970: secs) }
+        guard let cookie = HTTPCookie(properties: props), let store = cookieStore else {
+            throw Failure("that cookie isn't valid (it needs a name and a domain)")
+        }
+        await store.setCookie(cookie)
+    }
+
+    /// Deletes the page's cookies that match; returns how many.
+    @discardableResult
+    public func deleteCookies(where match: (HTTPCookie) -> Bool) async -> Int {
+        guard let store = cookieStore else { return 0 }
+        let doomed = await cookiesForPage().filter(match)
+        for c in doomed { await store.deleteCookie(c) }
+        return doomed.count
+    }
+
+    /// Removes everything stored for the current site.
+    public func clearSiteData() async -> Int {
+        guard let webView, let host = webView.url?.host?.lowercased() else { return 0 }
+        let store = webView.configuration.websiteDataStore
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types).filter {
+            let name = $0.displayName.lowercased()
+            return host == name || host.hasSuffix("." + name)
+        }
+        await store.removeData(ofTypes: types, for: records)
+        _ = try? await run("try { localStorage.clear(); sessionStorage.clear(); } catch {}", [:])
+        return records.count
+    }
+
+    // MARK: Blocking
+
+    /// Blocks requests whose URL contains any pattern (* matches anything)
+    /// with a content rule list, so every kind of request is stopped.
+    public func setBlocked(_ patterns: [String]) async throws {
+        guard let ucc = webView?.configuration.userContentController else { return }
+        if let blockList { ucc.remove(blockList) }
+        blockList = nil
+        guard !patterns.isEmpty else { return }
+        let rules = patterns.map { p -> [String: Any] in
+            let regex = NSRegularExpression.escapedPattern(for: p).replacingOccurrences(of: "\\*", with: ".*")
+            return ["trigger": ["url-filter": regex], "action": ["type": "block"]]
+        }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
+        guard let list = try await WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "agent-browser-block", encodedContentRuleList: json) else { return }
+        ucc.add(list)
+        blockList = list
+    }
+}
+
+/// Receives what the page scripts post; held weakly so the configuration
+/// doesn't keep the client alive.
+@MainActor
+private final class ScriptBridge: NSObject, WKScriptMessageHandler {
+    weak var client: AgentBrowserClient?
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any] else { return }
+        client?.pageReported(message.name, body)
+    }
+}
