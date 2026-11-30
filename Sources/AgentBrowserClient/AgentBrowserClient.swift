@@ -374,9 +374,21 @@ public final class AgentBrowserClient {
             let events = try JSONEncoder().encode(params["events"] ?? .array([]))
             let n = try await run(AgentBrowserScripts.dispatchInput, ["events": String(decoding: events, as: UTF8.self)])
             return .object(["dispatched": .number(n.double ?? 0)])
+        case .tabs:
+            // One web view: one tab. An embedder with tabs answers these itself.
+            let tab = TabInfo(id: "main", url: webView.url?.absoluteString ?? "", title: webView.title ?? "",
+                              loading: webView.isLoading, active: true)
+            return .object(["tabs": .array([Self.json(tab)])])
+        case .newTab, .selectTab, .closeTab:
+            throw Failure("this browser has one tab")
         case nil:
             throw Failure("this browser doesn't support \(method)")
         }
+    }
+
+    private static func json<T: Encodable>(_ value: T) -> JSONValue {
+        guard let data = try? JSONEncoder().encode(value) else { return .null }
+        return (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
     }
 
     private func pageInfo(_ webView: WKWebView) -> JSONValue {

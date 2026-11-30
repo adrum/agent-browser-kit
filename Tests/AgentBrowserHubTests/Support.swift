@@ -48,11 +48,11 @@ final class FakeBrowser: @unchecked Sendable {
     var acks: [Int] { lock.withLock { _acks } }
     let answer: @Sendable (String, JSONValue?) -> Result<JSONValue, String>
 
-    init(name: String, headless: Bool = false, engine: String? = nil, answer: @escaping @Sendable (String, JSONValue?) -> Result<JSONValue, String> = { _, _ in .success(.object([:])) }) {
+    init(name: String, headless: Bool = false, engine: String? = nil, tabs: Bool = false, answer: @escaping @Sendable (String, JSONValue?) -> Result<JSONValue, String> = { _, _ in .success(.object([:])) }) {
         let (browserEnd, hubEnd) = MemoryTransport.pair()
         transport = browserEnd
         identity = BrowserIdentity(name: name, device: "iphone", remote: true, headless: headless, engine: engine,
-                                   viewport: Viewport(width: 393, height: 852))
+                                   tabs: tabs, viewport: Viewport(width: 393, height: 852))
         self.answer = answer
         hubSide = hubEnd
     }
