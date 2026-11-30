@@ -39,6 +39,18 @@ import Testing
         #expect(back == v)
     }
 
+    @Test func foundationNumbersStayNumbers() {
+        #expect(JSONValue(any: NSNumber(value: 0)) == .number(0))
+        #expect(JSONValue(any: NSNumber(value: 1)) == .number(1))
+        #expect(JSONValue(any: NSNumber(value: 2.5)) == .number(2.5))
+        #expect(JSONValue(any: NSNumber(value: true)) == .bool(true))
+        #expect(JSONValue(any: false) == .bool(false))
+        #expect(JSONValue(any: ["cls": NSNumber(value: 0), "ok": true] as [String: Any])
+                == .object(["cls": .number(0), "ok": .bool(true)]))
+        let parsed = try! JSONSerialization.jsonObject(with: Data(#"{"a":0,"b":1,"c":true}"#.utf8))
+        #expect(JSONValue(any: parsed) == .object(["a": .number(0), "b": .number(1), "c": .bool(true)]))
+    }
+
     @Test func everyMethodHasAWireName() {
         #expect(BrowserMethod(rawValue: "page_info") == .pageInfo)
         #expect(Set(BrowserMethod.allCases.map(\.rawValue)).count == BrowserMethod.allCases.count)

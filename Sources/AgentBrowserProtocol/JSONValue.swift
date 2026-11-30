@@ -36,9 +36,12 @@ public enum JSONValue: Codable, Sendable, Equatable {
     public init(any value: Any?) {
         switch value {
         case nil, is NSNull: self = .null
-        case let b as Bool where type(of: b) == Bool.self: self = .bool(b)
+        // NSNumber before Bool: Swift bridges any NSNumber holding 0 or 1 to
+        // a Bool, which would turn those numbers into false and true. A real
+        // Boolean is a CFBoolean, Swift's Bool included once it's an Any.
         case let n as NSNumber:
             if CFGetTypeID(n) == CFBooleanGetTypeID() { self = .bool(n.boolValue) } else { self = .number(n.doubleValue) }
+        case let b as Bool: self = .bool(b)
         case let s as String: self = .string(s)
         case let a as [Any]: self = .array(a.map { JSONValue(any: $0) })
         case let d as [String: Any]: self = .object(d.mapValues { JSONValue(any: $0) })
