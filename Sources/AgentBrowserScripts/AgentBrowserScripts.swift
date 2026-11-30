@@ -23,7 +23,8 @@ public enum AgentBrowserScripts {
     public static var vitals: String { load("vitals") }
 
     // Function bodies.
-    public static var interactions: String { load("interactions") }
+    /// With the agent's cursor: arguments actions, showCursor, cursorColor.
+    public static var interactions: String { load("agent-cursor") + "\n" + load("interactions") }
     public static var elements: String { load("elements") }
     public static var waitFor: String { load("wait-for") }
     public static var domTree: String { load("selector") + "\n" + load("dom-tree") }

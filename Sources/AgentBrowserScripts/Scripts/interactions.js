@@ -1,4 +1,5 @@
-// Function body. Arguments: actions (JSON string). Returns per-action results.
+// Function body, after agent-cursor.js. Arguments: actions (JSON string),
+// showCursor, cursorColor. Returns per-action results.
 const list = JSON.parse(actions);
 const results = [];
 const find = a => {
@@ -32,17 +33,21 @@ for (const a of list) {
       case 'click': {
         const el = find(a);
         el.scrollIntoView({ block: 'center', inline: 'center' });
+        await glide(el);
+        cursor?.pulse();
         for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) mouse(el, t);
         el.click();
         break;
       }
       case 'hover': {
         const el = find(a);
+        await glide(el);
         for (const t of ['pointerover', 'mouseover', 'mouseenter', 'mousemove']) mouse(el, t);
         break;
       }
       case 'type': {
         const el = find(a);
+        await glide(el);
         el.focus();
         if (el.isContentEditable) document.execCommand('insertText', false, a.text || '');
         else setValue(el, (el.value || '') + (a.text || ''));
@@ -57,12 +62,14 @@ for (const a of list) {
         break;
       }
       case 'scroll': {
-        if (a.selector) find(a).scrollIntoView({ block: 'center' });
+        if (a.selector) { const el = find(a); el.scrollIntoView({ block: 'center' }); await glide(el); }
         else window.scrollBy(0, a.deltaY || 0);
         break;
       }
       case 'selectOption': {
         const el = find(a);
+        await glide(el);
+        cursor?.pulse();
         const opt = Array.from(el.options || []).find(o => o.value === a.text || o.label === a.text || o.text === a.text);
         if (!opt) throw new Error(`no option ${a.text}`);
         el.value = opt.value;

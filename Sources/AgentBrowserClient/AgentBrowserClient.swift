@@ -71,6 +71,10 @@ public final class AgentBrowserClient {
     }
 
     public var identity: BrowserIdentity
+    /// Whether interactions show the agent's cursor (never in a headless
+    /// browser, where no one watches), and its color.
+    public var showsAgentCursor = true
+    public var agentCursorColor = "#0A84FF"
     /// Settable any time, so hooks that need the web view can be set after
     /// it exists.
     public var hooks: Hooks
@@ -267,7 +271,10 @@ public final class AgentBrowserClient {
             return .object(["png": .string(try await screenshot(fullPage: params["fullPage"]?.bool ?? false))])
         case .interactions:
             let actions = try JSONEncoder().encode(params["actions"] ?? .array([]))
-            return .object(["results": try await run(AgentBrowserScripts.interactions, ["actions": String(decoding: actions, as: UTF8.self)])])
+            return .object(["results": try await run(AgentBrowserScripts.interactions, [
+                "actions": String(decoding: actions, as: UTF8.self),
+                "showCursor": showsAgentCursor && !identity.headless, "cursorColor": agentCursorColor,
+            ])])
         case .elements:
             return try await run(AgentBrowserScripts.elements, ["selector": str("selector"), "limit": params["limit"]?.int ?? 200])
         case .waitFor:
@@ -439,6 +446,13 @@ public final class AgentBrowserClient {
     /// PDF of it, which works the same on every platform), as base64 PNG.
     private func screenshot(fullPage: Bool) async throws -> String {
         guard let webView else { throw Failure("no web view is attached") }
+        // Agents shouldn't see their own cursor in what they capture.
+        _ = try? await webView.evaluateJavaScript(
+            "document.querySelectorAll('[data-agent-cursor]').forEach(e => e.style.visibility = 'hidden'); 0")
+        defer {
+            webView.evaluateJavaScript(
+                "document.querySelectorAll('[data-agent-cursor]').forEach(e => e.style.visibility = ''); 0")
+        }
         if fullPage {
             let pdf = try await webView.pdf(configuration: WKPDFConfiguration())
             guard let png = Self.rasterize(pdf: pdf) else { throw Failure("couldn't render the full page") }

@@ -84,6 +84,26 @@ final class Pipe: AgentBrowserTransport, @unchecked Sendable {
         #expect(try await evaluate("document.getElementById('go').textContent") as? String == "clicked")
     }
 
+    @Test func showsTheAgentsCursorButNotInScreenshots() async throws {
+        let click = try await call(.interactions, ["actions": .array([.object(["type": .string("click"), "selector": .string("#go")])])])
+        #expect(click.error == nil)
+        #expect(try await evaluate("document.querySelectorAll('[data-agent-cursor]').length > 0 ? 1 : 0") as? NSNumber == 1)
+        #expect(try await evaluate("document.getElementById('go').textContent") as? String == "clicked")
+        // DOM tools skip it.
+        let dom = try await call(.dom, ["selector": .string("body"), "depth": .number(1)], id: 2)
+        #expect(dom.result?["children"]?.array?.compactMap { $0["tag"]?.string } == ["input", "button"])
+        // A screenshot hides it while capturing, then shows it again.
+        _ = try await call(.screenshot, id: 3)
+        #expect(try await evaluate("[...document.querySelectorAll('[data-agent-cursor]')].every(e => e.style.visibility === '') ? 1 : 0") as? NSNumber == 1)
+    }
+
+    @Test func headlessBrowsersShowNoCursor() async throws {
+        client.identity.headless = true
+        let out = try await call(.interactions, ["actions": .array([.object(["type": .string("click"), "selector": .string("#go")])])])
+        #expect(out.error == nil)
+        #expect(try await evaluate("document.querySelectorAll('[data-agent-cursor]').length") as? NSNumber == 0)
+    }
+
     @Test func scrollsWithTheWheel() async throws {
         _ = try await call(.dispatchInput, InputEvent.params([.wheel(x: 200, y: 150, deltaX: 0, deltaY: 300)]))
         #expect((try await evaluate("scrollY") as? NSNumber)?.doubleValue == 300)
