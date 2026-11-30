@@ -279,6 +279,11 @@ A tab:
 Ids are strings, unique among the browser's tabs for as long as it's
 connected.
 
+The key `tabs` means two things: a flag in `hello` (`"tabs": true`) and the
+list of tabs in a `tabs` event or result. A strictly typed decoder (a Go
+struct, Swift's Codable) needs to read it by the frame's `type`, or as a
+raw value, or it will drop one of the two.
+
 | method | params | result |
 |---|---|---|
 | `tabs` | | `{ tabs }`, in the order the browser shows them |
