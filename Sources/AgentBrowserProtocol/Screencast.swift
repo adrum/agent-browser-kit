@@ -175,4 +175,21 @@ public struct BrowserSummary: Codable, Sendable, Equatable, Identifiable {
         self.loading = loading
         viewport = identity.viewport
     }
+
+    /// Fields a hub leaves out take their defaults: a browser that names no
+    /// engine is WebKit, and one that doesn't say it's headless isn't.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
+        device = try c.decodeIfPresent(String.self, forKey: .device) ?? "other"
+        platform = try c.decodeIfPresent(String.self, forKey: .platform)
+        engine = try c.decodeIfPresent(String.self, forKey: .engine).flatMap { $0.isEmpty ? nil : $0 } ?? "webkit"
+        headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
+        remote = try c.decodeIfPresent(Bool.self, forKey: .remote) ?? false
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        loading = try c.decodeIfPresent(Bool.self, forKey: .loading) ?? false
+        viewport = try c.decodeIfPresent(Viewport.self, forKey: .viewport) ?? Viewport(width: 0, height: 0)
+    }
 }
