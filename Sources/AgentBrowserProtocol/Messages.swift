@@ -25,12 +25,14 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
     /// The rendering engine: "webkit" (nil means webkit), "chromium",
     /// "webview2", …
     public var engine: String?
+    /// Whether the browser has tabs (see PROTOCOL.md, Tabs).
+    public var tabs: Bool
     public var clientVersion: String?
     public var viewport: Viewport
 
     public init(name: String, device: String, platform: String? = nil, model: String? = nil,
-                remote: Bool = false, headless: Bool = false, engine: String? = nil, clientVersion: String? = nil,
-                viewport: Viewport) {
+                remote: Bool = false, headless: Bool = false, engine: String? = nil, tabs: Bool = false,
+                clientVersion: String? = nil, viewport: Viewport) {
         self.name = name
         self.device = device
         self.platform = platform
@@ -38,6 +40,7 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
         self.remote = remote
         self.headless = headless
         self.engine = engine
+        self.tabs = tabs
         self.clientVersion = clientVersion
         self.viewport = viewport
     }
@@ -109,6 +112,8 @@ public struct Frame: Codable, Sendable {
     public var remote: Bool?
     public var headless: Bool?
     public var engine: String?
+    /// hello: the browser has tabs. tabs event: the tabs.
+    public var hasTabs: Bool?
     public var clientVersion: String?
     public var viewport: Viewport?
     // page
@@ -131,6 +136,95 @@ public struct Frame: Codable, Sendable {
     public var browser: String?
     public var browsers: [BrowserSummary]?
     public var screencast: ScreencastOptions?
+    // tabs
+    public var tabList: [TabInfo]?
+    public var opened: TabOpened?
+    /// The tab an event is from (nil: the active tab).
+    public var tab: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, id, method, params, result, error, protocolVersion, name, device, platform, model, remote, headless
+        case engine, clientVersion, viewport, url, title, loading, level, text, width, height, request
+        case frameId, data, metadata, browser, browsers, screencast, opened, tab
+        case tabsField = "tabs"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decode(String.self, forKey: .type)
+        id = try c.decodeIfPresent(CallID.self, forKey: .id)
+        method = try c.decodeIfPresent(String.self, forKey: .method)
+        params = try c.decodeIfPresent(JSONValue.self, forKey: .params)
+        result = try c.decodeIfPresent(JSONValue.self, forKey: .result)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        protocolVersion = try c.decodeIfPresent(Int.self, forKey: .protocolVersion)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        device = try c.decodeIfPresent(String.self, forKey: .device)
+        platform = try c.decodeIfPresent(String.self, forKey: .platform)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        remote = try c.decodeIfPresent(Bool.self, forKey: .remote)
+        headless = try c.decodeIfPresent(Bool.self, forKey: .headless)
+        engine = try c.decodeIfPresent(String.self, forKey: .engine)
+        clientVersion = try c.decodeIfPresent(String.self, forKey: .clientVersion)
+        viewport = try c.decodeIfPresent(Viewport.self, forKey: .viewport)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        loading = try c.decodeIfPresent(Bool.self, forKey: .loading)
+        level = try c.decodeIfPresent(String.self, forKey: .level)
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        width = try c.decodeIfPresent(Int.self, forKey: .width)
+        height = try c.decodeIfPresent(Int.self, forKey: .height)
+        request = try c.decodeIfPresent(NetworkRequest.self, forKey: .request)
+        frameId = try c.decodeIfPresent(Int.self, forKey: .frameId)
+        data = try c.decodeIfPresent(String.self, forKey: .data)
+        metadata = try c.decodeIfPresent(ScreencastMetadata.self, forKey: .metadata)
+        browser = try c.decodeIfPresent(String.self, forKey: .browser)
+        browsers = try c.decodeIfPresent([BrowserSummary].self, forKey: .browsers)
+        screencast = try c.decodeIfPresent(ScreencastOptions.self, forKey: .screencast)
+        opened = try c.decodeIfPresent(TabOpened.self, forKey: .opened)
+        tab = try c.decodeIfPresent(String.self, forKey: .tab)
+        // "tabs" is a flag in hello and a list in a tabs event.
+        if type == "hello" { hasTabs = try c.decodeIfPresent(Bool.self, forKey: .tabsField) }
+        else { tabList = try? c.decodeIfPresent([TabInfo].self, forKey: .tabsField) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(type, forKey: .type)
+        try c.encodeIfPresent(id, forKey: .id)
+        try c.encodeIfPresent(method, forKey: .method)
+        try c.encodeIfPresent(params, forKey: .params)
+        try c.encodeIfPresent(result, forKey: .result)
+        try c.encodeIfPresent(error, forKey: .error)
+        try c.encodeIfPresent(protocolVersion, forKey: .protocolVersion)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(device, forKey: .device)
+        try c.encodeIfPresent(platform, forKey: .platform)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(remote, forKey: .remote)
+        try c.encodeIfPresent(headless, forKey: .headless)
+        try c.encodeIfPresent(engine, forKey: .engine)
+        try c.encodeIfPresent(clientVersion, forKey: .clientVersion)
+        try c.encodeIfPresent(viewport, forKey: .viewport)
+        try c.encodeIfPresent(url, forKey: .url)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(loading, forKey: .loading)
+        try c.encodeIfPresent(level, forKey: .level)
+        try c.encodeIfPresent(text, forKey: .text)
+        try c.encodeIfPresent(width, forKey: .width)
+        try c.encodeIfPresent(height, forKey: .height)
+        try c.encodeIfPresent(request, forKey: .request)
+        try c.encodeIfPresent(frameId, forKey: .frameId)
+        try c.encodeIfPresent(data, forKey: .data)
+        try c.encodeIfPresent(metadata, forKey: .metadata)
+        try c.encodeIfPresent(browser, forKey: .browser)
+        try c.encodeIfPresent(browsers, forKey: .browsers)
+        try c.encodeIfPresent(screencast, forKey: .screencast)
+        try c.encodeIfPresent(opened, forKey: .opened)
+        try c.encodeIfPresent(tab, forKey: .tab)
+        if type == "hello" { try c.encodeIfPresent(hasTabs, forKey: .tabsField) }
+        else { try c.encodeIfPresent(tabList, forKey: .tabsField) }
+    }
 
     public init(type: String) { self.type = type }
 
@@ -141,6 +235,7 @@ public struct Frame: Codable, Sendable {
         f.model = identity.model; f.remote = identity.remote; f.clientVersion = identity.clientVersion
         if identity.headless { f.headless = true }
         f.engine = identity.engine
+        if identity.tabs { f.hasTabs = true }
         f.viewport = identity.viewport
         return f
     }
@@ -206,6 +301,10 @@ public struct Frame: Codable, Sendable {
 
     // Hub → viewer
 
+    public static func tabs(_ tabs: [TabInfo], opened: TabOpened? = nil) -> Frame {
+        var f = Frame(type: "tabs"); f.tabList = tabs; f.opened = opened; return f
+    }
+
     public static func browserList(_ browsers: [BrowserSummary]) -> Frame {
         var f = Frame(type: "browsers"); f.browsers = browsers; return f
     }
@@ -219,7 +318,8 @@ public struct Frame: Codable, Sendable {
         guard type == "hello" else { return nil }
         return BrowserIdentity(name: name ?? "Browser", device: device ?? "other", platform: platform, model: model,
                                remote: remote ?? false, headless: headless ?? false, engine: engine,
-                               clientVersion: clientVersion, viewport: viewport ?? Viewport(width: 0, height: 0))
+                               tabs: hasTabs ?? false, clientVersion: clientVersion,
+                               viewport: viewport ?? Viewport(width: 0, height: 0))
     }
 }
 
@@ -252,7 +352,31 @@ public enum BrowserMethod: String, CaseIterable, Sendable {
     case editStorage = "edit_storage", clearSiteData = "clear_site_data", performance, blockURLs = "block_urls"
     case close
     case screencastStart = "screencast_start", screencastStop = "screencast_stop", dispatchInput = "dispatch_input"
+    case tabs, newTab = "new_tab", selectTab = "select_tab", closeTab = "close_tab"
 
     /// Methods a viewer may not call: they stay with the agent.
     public static let agentOnly: Set<BrowserMethod> = [.review, .close]
+}
+
+/// One of a browser's tabs.
+public struct TabInfo: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var url: String
+    public var title: String
+    public var loading: Bool
+    public var active: Bool
+
+    public init(id: String, url: String = "", title: String = "", loading: Bool = false, active: Bool = false) {
+        self.id = id; self.url = url; self.title = title; self.loading = loading; self.active = active
+    }
+}
+
+/// A tab that just opened, in a tabs event.
+public struct TabOpened: Codable, Sendable, Equatable {
+    public var id: String
+    public var url: String
+    /// "page" (window.open, target=_blank), "agent" (new_tab) or "user".
+    public var by: String
+
+    public init(id: String, url: String, by: String) { self.id = id; self.url = url; self.by = by }
 }

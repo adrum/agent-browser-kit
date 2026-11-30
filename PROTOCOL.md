@@ -36,6 +36,9 @@ A browser with no window anyone sees, opened for an agent's own use, adds
 `"headless": true`. Hubs use it only when it's named, never as the default
 browser, and never send it a review.
 
+A browser that has tabs adds `"tabs": true` (see Tabs). Without it a hub
+treats the browser as having one tab.
+
 `engine` names the rendering engine: `webkit` (the default when omitted),
 `chromium`, `webview2` or another lowercase name. A hub passes it on to
 agents and viewers so they can label the browser; it changes nothing else.
@@ -56,6 +59,10 @@ agents and viewers so they can label the browser; it changes nothing else.
 | `viewport` | `width`, `height` | the content size changed |
 | `network` | `request` (below) | a request started, then again with the same `id` when it finished |
 | `screencast_frame` | `frameId`, `data`, `metadata` (below) | a screencast is running and the page painted |
+| `tabs` | `tabs`, and `opened` when a tab just opened | a tab opened, closed or became active (tabbed browsers only) |
+
+`page`, `console`, `network` and `screencast_frame` may carry `tab`, the id
+of the tab they're from; without it they're from the active tab.
 
 A network request:
 
@@ -256,3 +263,49 @@ viewer's pace and never stalls. It keeps only the newest unsent frame for
 each viewer, so a slow viewer drops frames instead of holding the others
 back. Viewers don't send
 `screencast_ack`.
+
+## Tabs
+
+A browser that sends `"tabs": true` in `hello` has tabs. One of them is
+active: it's the one the person sees, and the one every page method acts on
+unless the call names another.
+
+A tab:
+
+```json
+{ "id": "t2", "url": "https://app.test/", "title": "App", "loading": false, "active": true }
+```
+
+Ids are strings, unique among the browser's tabs for as long as it's
+connected.
+
+| method | params | result |
+|---|---|---|
+| `tabs` | | `{ tabs }`, in the order the browser shows them |
+| `new_tab` | `url` (optional; empty opens a blank tab), `activate` (default true) | the new tab, once its page has loaded |
+| `select_tab` | `id` | the tab, now active |
+| `close_tab` | `id` | `{ tabs }`, what's left. Closing the last tab is an error: a browser always has one |
+
+Every other page method (`navigate`, `page_info`, `screenshot`,
+`interactions`, `evaluate`, `elements`, `dom`, `storage` and the rest) takes
+an optional `tab`: the id of the tab to act on, without making it active. So
+an agent can read a popup while the person stays on the page they were
+using. Without `tab`, the method acts on the active tab.
+
+When a page opens a tab itself (`window.open`, a `target="_blank"` link),
+the browser opens it as a real tab, makes it active, and sends a `tabs`
+event with `opened`:
+
+```json
+{ "type": "tabs", "tabs": [ … ], "opened": { "id": "t3", "url": "https://pay.test/checkout", "by": "page" } }
+```
+
+`by` is `page`, `agent` (`new_tab`) or `user`. An agent in the middle of a
+task would otherwise act on the new tab without knowing it appeared, so a
+hub tells it: the next result the hub returns for that browser carries
+`"tabOpened": { "id", "url" }` beside its own fields, for a tab the page
+opened since the agent's previous call.
+
+A hub answers `tabs` itself for a browser without tabs, with one tab whose
+id is `"main"`, and refuses `new_tab`, `select_tab` and `close_tab` for it.
+Viewers see `tabs` events like other events, and can call these methods.

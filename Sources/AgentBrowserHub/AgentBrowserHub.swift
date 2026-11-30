@@ -83,6 +83,8 @@ public actor AgentBrowserHub {
         var screencast: ScreencastOptions?
         /// Screencast frames not yet acknowledged to the browser.
         var unacked: Set<Int> = []
+        /// A tab the page opened since the agent's last result.
+        var tabOpened: TabOpened?
     }
 
     private struct Viewer {
@@ -149,6 +151,8 @@ public actor AgentBrowserHub {
         case "screencast_frame":
             frameArrived(f, from: id)
             return
+        case "tabs":
+            if let opened = f.opened, opened.by == "page" { c.tabOpened = opened }
         case "viewport":
             c.info.identity.viewport = Viewport(width: f.width ?? 0, height: f.height ?? 0)
         case "console":
@@ -196,9 +200,32 @@ public actor AgentBrowserHub {
 
     /// Calls a method on a browser (by id or name; nil for the newest) and
     /// waits for its answer.
+    /// - Parameter forAgent: whether an agent made the call, so its result
+    ///   should carry any tab the page opened meanwhile (viewers' calls
+    ///   leave that notice for the agent).
     public func call(browser: String? = nil, method: String, params: [String: JSONValue] = [:],
-                     timeout: Duration = .seconds(30)) async throws -> JSONValue {
+                     timeout: Duration = .seconds(30), forAgent: Bool = true) async throws -> JSONValue {
         let id = try pick(browser)
+        // A browser without tabs has one; the hub answers for it.
+        if let info = connections[id]?.info, !info.identity.tabs,
+           let m = BrowserMethod(rawValue: method), [.tabs, .newTab, .selectTab, .closeTab].contains(m) {
+            guard m == .tabs else { throw HubError.browser("\(info.identity.name) has one tab") }
+            return .object(["tabs": .array([.object([
+                "id": .string("main"), "url": .string(info.url), "title": .string(info.title),
+                "loading": .bool(info.loading), "active": .bool(true),
+            ])])])
+        }
+        let result = try await send(to: id, method: method, params: params, timeout: timeout)
+        // Tell the agent about a tab the page opened while it worked.
+        guard forAgent, let opened = connections[id]?.tabOpened else { return result }
+        connections[id]?.tabOpened = nil
+        guard case .object(var fields) = result else { return result }
+        fields["tabOpened"] = .object(["id": .string(opened.id), "url": .string(opened.url)])
+        return .object(fields)
+    }
+
+    private func send(to id: String, method: String, params: [String: JSONValue],
+                      timeout: Duration) async throws -> JSONValue {
         nextCall += 1
         let n = nextCall
         connections[id]?.info.lastCommand = Date()
@@ -366,7 +393,7 @@ public actor AgentBrowserHub {
             do { id = try pickForViewer(f.browser) } catch { return reply(.failure(error)) }
             let params = f.params?.object ?? [:]
             Task {
-                do { reply(.success(try await self.call(browser: id, method: method, params: params))) }
+                do { reply(.success(try await self.call(browser: id, method: method, params: params, forAgent: false))) }
                 catch { reply(.failure(error)) }
             }
         default:
@@ -381,7 +408,7 @@ public actor AgentBrowserHub {
 
     /// Passes a browser's events to the viewers subscribed to it.
     private func relay(_ f: Frame, from id: String) {
-        guard ["page", "console", "viewport", "network"].contains(f.type) else { return }
+        guard ["page", "console", "viewport", "network", "tabs"].contains(f.type) else { return }
         var out = f.relayed(from: id)
         out.request = f.request?.summary
         for v in viewers.values where v.subscriptions[id] != nil { v.outbox.send(out) }
