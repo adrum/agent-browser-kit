@@ -59,6 +59,18 @@ import Testing
         #expect(s.engine == "webkit")
     }
 
+    @Test func summariesFillInWhatAHubLeavesOut() throws {
+        let text = #"{"id":"br-1","name":"Butler on DDM1","device":"mac","viewport":{"width":1280,"height":800},"connectedAt":"2026-11-29T21:27:04-05:00"}"#
+        let s = try JSONDecoder().decode(BrowserSummary.self, from: Data(text.utf8))
+        #expect(s.engine == "webkit")
+        #expect(!s.headless)
+        #expect(s.url == "")
+        let chromium = try JSONDecoder().decode(BrowserSummary.self, from: Data(#"{"id":"br-2","engine":"chromium","headless":true}"#.utf8))
+        #expect(chromium.engine == "chromium")
+        #expect(chromium.headless)
+        #expect(chromium.name == "br-2")
+    }
+
     @Test func viewersCantReviewOrClose() {
         #expect(BrowserMethod.agentOnly == [.review, .close])
     }
