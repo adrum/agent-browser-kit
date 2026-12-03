@@ -40,6 +40,12 @@ public final class AgentBrowserClient {
         case page(url: String, title: String, loading: Bool)
         /// An agent just called a method ("navigate", "screenshot", …).
         case activity(method: String)
+        /// A call started or finished, with the agent that made it when the
+        /// hub said (see PROTOCOL.md, Agents).
+        case callStarted(method: String, agent: AgentInfo?)
+        case callFinished(method: String, agent: AgentInfo?)
+        /// The hub's word on what an agent is doing.
+        case agentState(AgentInfo, state: AgentState, note: String?)
         case console(level: String, text: String)
         case network(NetworkRequest)
         /// The user picked an element in pick mode (nil when cancelled).
@@ -195,7 +201,9 @@ public final class AgentBrowserClient {
             guard let id = frame.id else { return }
             let method = frame.method ?? ""
             let params = frame.params?.object ?? [:]
+            let agent = frame.agent
             emit(.activity(method: method))
+            emit(.callStarted(method: method, agent: agent))
             Task {
                 do {
                     let result = try await perform(method, params)
@@ -203,6 +211,11 @@ public final class AgentBrowserClient {
                 } catch {
                     try? await send(.failure(id: id, error: error.localizedDescription))
                 }
+                emit(.callFinished(method: method, agent: agent))
+            }
+        case "agent":
+            if let agent = frame.agent, let state = frame.state.flatMap(AgentState.init(rawValue:)) {
+                emit(.agentState(agent, state: state, note: frame.note))
             }
         default:
             break

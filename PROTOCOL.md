@@ -314,3 +314,36 @@ opened since the agent's previous call.
 A hub answers `tabs` itself for a browser without tabs, with one tab whose
 id is `"main"`, and refuses `new_tab`, `select_tab` and `close_tab` for it.
 Viewers see `tabs` events like other events, and can call these methods.
+
+## Agents
+
+A hub knows which agent makes each call (an MCP server sees its client's
+name when it connects), and a browser can show it: which agent is acting on
+which tab, and whether it's working, finished, or waiting for the person.
+
+A `call` may carry `agent`:
+
+```json
+{ "type": "call", "id": 12, "method": "interactions", "params": { … },
+  "agent": { "kind": "claude", "name": "claude-code", "session": "mcp-7f3a" } }
+```
+
+| field | |
+|---|---|
+| `kind` | the agent's family, lowercase: `claude`, `codex`, `cursor`, `gemini`, or `other` |
+| `name` | what the agent called itself (MCP `clientInfo.name`) |
+| `session` | stable for one agent connection, so two sessions of the same agent are told apart |
+
+Viewers' calls carry none: they're the person.
+
+A browser infers an agent's state from its calls: `working` while calls run on
+a tab (and a moment after), then `done`, then `idle`. A hub that knows more
+sends an **agent** event, which the browser shows over its own inference:
+
+```json
+{ "type": "agent", "agent": { "kind": "claude", "name": "claude-code", "session": "mcp-7f3a" },
+  "state": "waiting", "tab": "t2", "note": "Review requested" }
+```
+
+`state` is `working`, `done`, `idle` or `waiting` (the agent needs the person:
+a review, or a permission prompt). Without `tab` it's about the active tab.

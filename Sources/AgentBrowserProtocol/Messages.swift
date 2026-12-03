@@ -136,6 +136,10 @@ public struct Frame: Codable, Sendable {
     public var browser: String?
     public var browsers: [BrowserSummary]?
     public var screencast: ScreencastOptions?
+    // agents
+    public var agent: AgentInfo?
+    public var state: String?
+    public var note: String?
     // tabs
     public var tabList: [TabInfo]?
     public var opened: TabOpened?
@@ -145,7 +149,7 @@ public struct Frame: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case type, id, method, params, result, error, protocolVersion, name, device, platform, model, remote, headless
         case engine, clientVersion, viewport, url, title, loading, level, text, width, height, request
-        case frameId, data, metadata, browser, browsers, screencast, opened, tab
+        case frameId, data, metadata, browser, browsers, screencast, opened, tab, agent, state, note
         case tabsField = "tabs"
     }
 
@@ -183,6 +187,9 @@ public struct Frame: Codable, Sendable {
         screencast = try c.decodeIfPresent(ScreencastOptions.self, forKey: .screencast)
         opened = try c.decodeIfPresent(TabOpened.self, forKey: .opened)
         tab = try c.decodeIfPresent(String.self, forKey: .tab)
+        agent = try c.decodeIfPresent(AgentInfo.self, forKey: .agent)
+        state = try c.decodeIfPresent(String.self, forKey: .state)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
         // "tabs" is a flag in hello and a list in a tabs event.
         if type == "hello" { hasTabs = try c.decodeIfPresent(Bool.self, forKey: .tabsField) }
         else { tabList = try? c.decodeIfPresent([TabInfo].self, forKey: .tabsField) }
@@ -222,6 +229,9 @@ public struct Frame: Codable, Sendable {
         try c.encodeIfPresent(screencast, forKey: .screencast)
         try c.encodeIfPresent(opened, forKey: .opened)
         try c.encodeIfPresent(tab, forKey: .tab)
+        try c.encodeIfPresent(agent, forKey: .agent)
+        try c.encodeIfPresent(state, forKey: .state)
+        try c.encodeIfPresent(note, forKey: .note)
         if type == "hello" { try c.encodeIfPresent(hasTabs, forKey: .tabsField) }
         else { try c.encodeIfPresent(tabList, forKey: .tabsField) }
     }
@@ -305,6 +315,11 @@ public struct Frame: Codable, Sendable {
         var f = Frame(type: "tabs"); f.tabList = tabs; f.opened = opened; return f
     }
 
+    /// A hub's word on what an agent is doing.
+    public static func agentState(_ agent: AgentInfo, state: AgentState, tab: String? = nil, note: String? = nil) -> Frame {
+        var f = Frame(type: "agent"); f.agent = agent; f.state = state.rawValue; f.tab = tab; f.note = note; return f
+    }
+
     public static func browserList(_ browsers: [BrowserSummary]) -> Frame {
         var f = Frame(type: "browsers"); f.browsers = browsers; return f
     }
@@ -379,4 +394,42 @@ public struct TabOpened: Codable, Sendable, Equatable {
     public var by: String
 
     public init(id: String, url: String, by: String) { self.id = id; self.url = url; self.by = by }
+}
+
+/// Which agent made a call.
+public struct AgentInfo: Codable, Sendable, Hashable {
+    /// claude, codex, cursor, gemini or other.
+    public var kind: String
+    /// What the agent called itself (MCP clientInfo.name).
+    public var name: String?
+    /// Stable for one agent connection.
+    public var session: String?
+
+    public init(kind: String, name: String? = nil, session: String? = nil) {
+        self.kind = kind; self.name = name; self.session = session
+    }
+
+    /// The family for an MCP client's name: "claude-code" is claude,
+    /// "codex-mcp-client" codex, and so on.
+    public static func kind(forClientName name: String) -> String {
+        let n = name.lowercased()
+        for k in ["claude", "codex", "cursor", "gemini"] where n.contains(k) { return k }
+        return "other"
+    }
+
+    /// How to name the agent to a person: "Claude", "Codex", or its own name.
+    public var displayName: String {
+        switch kind {
+        case "claude": "Claude"
+        case "codex": "Codex"
+        case "cursor": "Cursor"
+        case "gemini": "Gemini"
+        default: name ?? "An agent"
+        }
+    }
+}
+
+/// What an agent is doing.
+public enum AgentState: String, Codable, Sendable {
+    case working, done, idle, waiting
 }
