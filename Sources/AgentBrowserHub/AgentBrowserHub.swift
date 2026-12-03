@@ -203,8 +203,11 @@ public actor AgentBrowserHub {
     /// - Parameter forAgent: whether an agent made the call, so its result
     ///   should carry any tab the page opened meanwhile (viewers' calls
     ///   leave that notice for the agent).
+    ///   - agent: who's calling, passed to the browser so it can show it
+    ///     (PROTOCOL.md, Agents).
     public func call(browser: String? = nil, method: String, params: [String: JSONValue] = [:],
-                     timeout: Duration = .seconds(30), forAgent: Bool = true) async throws -> JSONValue {
+                     timeout: Duration = .seconds(30), forAgent: Bool = true,
+                     agent: AgentInfo? = nil) async throws -> JSONValue {
         let id = try pick(browser)
         // A browser without tabs has one; the hub answers for it.
         if let info = connections[id]?.info, !info.identity.tabs,
@@ -215,7 +218,8 @@ public actor AgentBrowserHub {
                 "loading": .bool(info.loading), "active": .bool(true),
             ])])])
         }
-        let result = try await send(to: id, method: method, params: params, timeout: timeout)
+        let result = try await send(to: id, method: method, params: params, timeout: timeout,
+                                    agent: forAgent ? agent : nil)
         // Tell the agent about a tab the page opened while it worked.
         guard forAgent, let opened = connections[id]?.tabOpened else { return result }
         connections[id]?.tabOpened = nil
@@ -225,14 +229,16 @@ public actor AgentBrowserHub {
     }
 
     private func send(to id: String, method: String, params: [String: JSONValue],
-                      timeout: Duration) async throws -> JSONValue {
+                      timeout: Duration, agent: AgentInfo? = nil) async throws -> JSONValue {
         nextCall += 1
         let n = nextCall
         connections[id]?.info.lastCommand = Date()
         guard let transport = connections[id]?.transport, let name = connections[id]?.info.identity.name else {
             throw HubError.noBrowser
         }
-        let frame = try FrameCoder.encode(.call(id: n, method: method, params: .object(params)))
+        var call = Frame.call(id: n, method: method, params: .object(params))
+        call.agent = agent
+        let frame = try FrameCoder.encode(call)
         Task {
             try? await Task.sleep(for: timeout)
             self.expireCall(id, n, method)
@@ -252,6 +258,15 @@ public actor AgentBrowserHub {
 
     private func failCall(_ id: String, _ n: Int, _ error: Error) {
         connections[id]?.pending.removeValue(forKey: n)?.resume(throwing: error)
+    }
+
+    /// Tells a browser what an agent is doing, beyond what its calls show
+    /// (waiting for a review, finished).
+    public func tellAgentState(browser: String? = nil, agent: AgentInfo, state: AgentState, tab: String? = nil,
+                               note: String? = nil) async throws {
+        let id = try pick(browser)
+        guard let transport = connections[id]?.transport else { throw HubError.noBrowser }
+        try await transport.send(FrameCoder.encode(.agentState(agent, state: state, tab: tab, note: note)))
     }
 
     public func console(browser: String? = nil, clear: Bool = true) throws -> [ConsoleMessage] {

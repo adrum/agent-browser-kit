@@ -46,6 +46,9 @@ final class FakeBrowser: @unchecked Sendable {
     var calls: [(String, JSONValue?)] { lock.withLock { _calls } }
     private var _acks: [Int] = []
     var acks: [Int] { lock.withLock { _acks } }
+    private var _frames: [Frame] = []
+    /// Everything the hub sent.
+    var frames: [Frame] { lock.withLock { _frames } }
     let answer: @Sendable (String, JSONValue?) -> Result<JSONValue, String>
 
     init(name: String, headless: Bool = false, engine: String? = nil, tabs: Bool = false, answer: @escaping @Sendable (String, JSONValue?) -> Result<JSONValue, String> = { _, _ in .success(.object([:])) }) {
@@ -69,6 +72,7 @@ final class FakeBrowser: @unchecked Sendable {
         self.id = id
         Task {
             while let text = try? await transport.receive(), let f = try? FrameCoder.decode(text) {
+                lock.withLock { _frames.append(f) }
                 if f.type == "screencast_ack", let n = f.frameId { lock.withLock { _acks.append(n) } }
                 guard f.type == "call", let callID = f.id, let method = f.method else { continue }
                 lock.withLock { _calls.append((method, f.params)) }
