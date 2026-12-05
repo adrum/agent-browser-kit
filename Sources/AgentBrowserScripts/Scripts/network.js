@@ -76,10 +76,16 @@
   // Everything fetch/XHR didn't cover, from resource timing.
   const fromEntry = e => {
     if (e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest') return;
+    const at = t => t ? performance.timeOrigin + t : 0;
     post({ id: newID('r'), url: e.name, method: 'GET',
       type: e.entryType === 'navigation' ? 'document' : (e.initiatorType || 'other'),
       started: e.startTime, duration: e.duration, size: e.transferSize || 0,
-      status: e.responseStatus || 0, done: true, page: location.href });
+      status: e.responseStatus || 0, done: true, page: location.href,
+      // Absolute times (Unix milliseconds) and body sizes, for a DevTools
+      // Network panel built from these loads.
+      startedAt: at(e.startTime), responseStart: at(e.responseStart), responseEnd: at(e.responseEnd),
+      encoded: e.encodedBodySize || 0, decoded: e.decodedBodySize || 0,
+      contentType: e.contentType || '', protocol: e.nextHopProtocol || '' });
   };
   try {
     new PerformanceObserver(list => list.getEntries().forEach(fromEntry)).observe({ type: 'resource', buffered: true });
