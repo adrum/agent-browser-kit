@@ -73,6 +73,13 @@ A network request:
   "page": "https://app.test/checkout" }
 ```
 
+Loads the page's own JavaScript didn't make (the document, scripts,
+stylesheets, images, fonts) come from Resource Timing, with ids starting `r`
+and no headers or bodies. They also carry `startedAt`, `responseStart` and
+`responseEnd` (Unix milliseconds, 0 when unknown), `encoded` and `decoded`
+(body sizes in bytes), `contentType` and `protocol` (such as `h2`), where the
+browser reports them.
+
 Hubs keep the latest few hundred per browser. They list them without headers
 and bodies, and give the full request on request.
 
