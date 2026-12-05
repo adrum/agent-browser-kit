@@ -33,6 +33,17 @@ import Testing
         #expect(r.summary.status == 200)
     }
 
+    @Test func resourceTimingLoadsKeepTheirTimesAndSizes() throws {
+        let json = #"{"id":"r3","url":"https://a.test/app.css","type":"link","size":0,"startedAt":1764420000100.5,"responseStart":1764420000120,"responseEnd":1764420000130,"encoded":2048,"decoded":8192,"contentType":"text/css","protocol":"h2"}"#
+        let r = try JSONDecoder().decode(NetworkRequest.self, from: Data(json.utf8))
+        #expect(r.startedAt == 1764420000100.5)
+        #expect(r.responseEnd == 1764420000130)
+        #expect(r.decoded == 8192)
+        #expect(r.contentType == "text/css")
+        #expect(r.protocol == "h2")
+        #expect(r.summary.protocol == "h2")
+    }
+
     @Test func jsonValueRoundTrips() throws {
         let v: JSONValue = .object(["a": .array([.number(1), .number(1.5), .bool(true), .null, .string("s")])])
         let back = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(v))

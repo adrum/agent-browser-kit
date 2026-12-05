@@ -75,15 +75,28 @@ public struct NetworkRequest: Codable, Sendable, Equatable {
     public var requestBody: String?
     public var responseBody: String?
     public var page: String?
+    // Resource Timing loads only (ids starting "r"): Unix milliseconds (0 when
+    // unknown), body sizes, the Content-Type and the protocol (h2, http/1.1).
+    public var startedAt: Double?
+    public var responseStart: Double?
+    public var responseEnd: Double?
+    public var encoded: Int?
+    public var decoded: Int?
+    public var contentType: String?
+    public var `protocol`: String?
 
     public init(id: String, url: String, method: String? = nil, type: String? = nil, status: Int? = nil,
                 started: Double? = nil, duration: Double? = nil, size: Int? = nil, error: String? = nil,
                 done: Bool? = nil, requestHeaders: [String: String]? = nil, responseHeaders: [String: String]? = nil,
-                requestBody: String? = nil, responseBody: String? = nil, page: String? = nil) {
+                requestBody: String? = nil, responseBody: String? = nil, page: String? = nil,
+                startedAt: Double? = nil, responseStart: Double? = nil, responseEnd: Double? = nil,
+                encoded: Int? = nil, decoded: Int? = nil, contentType: String? = nil, protocol: String? = nil) {
         self.id = id; self.url = url; self.method = method; self.type = type; self.status = status
         self.started = started; self.duration = duration; self.size = size; self.error = error; self.done = done
         self.requestHeaders = requestHeaders; self.responseHeaders = responseHeaders
         self.requestBody = requestBody; self.responseBody = responseBody; self.page = page
+        self.startedAt = startedAt; self.responseStart = responseStart; self.responseEnd = responseEnd
+        self.encoded = encoded; self.decoded = decoded; self.contentType = contentType; self.protocol = `protocol`
     }
 
     /// Without headers and bodies, for listing.
