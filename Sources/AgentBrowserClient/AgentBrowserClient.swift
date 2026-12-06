@@ -80,6 +80,13 @@ public final class AgentBrowserClient {
     /// Whether interactions show the agent's cursor (never in a headless
     /// browser, where no one watches), and its color.
     public var showsAgentCursor = true
+    /// Which frames' console output and network requests to report, by
+    /// their origin. They're captured in the page's own JavaScript, so a
+    /// page can make them up; a browser for development might report only
+    /// its dev sites, so what's browsed elsewhere never reaches agents. nil
+    /// reports every origin. Frames on another origin than the page's (ads,
+    /// embeds) are never reported.
+    public var reportsFrom: (@MainActor (WKSecurityOrigin) -> Bool)?
     public var agentCursorColor = "#0A84FF"
     /// Settable any time, so hooks that need the web view can be set after
     /// it exists.
@@ -109,13 +116,27 @@ public final class AgentBrowserClient {
     /// Call it before creating the web view from that configuration.
     public func configure(_ config: WKWebViewConfiguration) {
         let ucc = config.userContentController
+        // Console and network capture wrap the page's own console, fetch and
+        // XMLHttpRequest, so they run in the page's JavaScript; what they
+        // report is the page's word (see reportsFrom).
         ucc.addUserScript(WKUserScript(source: AgentBrowserScripts.console, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         ucc.addUserScript(WKUserScript(source: AgentBrowserScripts.network, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        ucc.addUserScript(WKUserScript(source: AgentBrowserScripts.vitals, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        for name in [AgentBrowserScripts.Handler.console, AgentBrowserScripts.Handler.network, AgentBrowserScripts.Handler.pick] {
+        for name in [AgentBrowserScripts.Handler.console, AgentBrowserScripts.Handler.network] {
             ucc.add(bridge, name: name)
         }
+        // Everything else runs in a world of its own, out of the page's
+        // reach: vitals, picking, and every helper agents read and act
+        // through (see run).
+        ucc.addUserScript(WKUserScript(source: AgentBrowserScripts.vitals, injectionTime: .atDocumentStart,
+                                       forMainFrameOnly: true, in: Self.world))
+        ucc.add(bridge, contentWorld: Self.world, name: AgentBrowserScripts.Handler.pick)
     }
+
+    /// The JavaScript world the helpers run in: they share the page's DOM,
+    /// but not its globals or prototypes, so a page can't change what they
+    /// see or do (redefine querySelector, innerText, dispatchEvent) or post
+    /// as them. Only `evaluate` runs in the page's own world, as asked.
+    public static let world = WKContentWorld.world(name: "agent-browser-kit")
 
     /// Starts following a web view made from a configured configuration.
     public func attach(_ webView: WKWebView) {
@@ -274,7 +295,8 @@ public final class AgentBrowserClient {
         case .pageInfo:
             return pageInfo(webView)
         case .pageContent:
-            let text = try await webView.evaluateJavaScript("document.body ? document.body.innerText : ''") as? String
+            let text = try await webView.callAsyncJavaScript("return document.body ? document.body.innerText : ''",
+                                                              arguments: [:], in: nil, contentWorld: Self.world) as? String
             return .object(["url": .string(webView.url?.absoluteString ?? ""), "title": .string(webView.title ?? ""),
                             "text": .string(text ?? "")])
         case .evaluate:
@@ -419,10 +441,11 @@ public final class AgentBrowserClient {
         ])
     }
 
-    /// Runs a function-body script with named arguments.
+    /// Runs a function-body script with named arguments, in the helpers'
+    /// own world (see `world`).
     public func run(_ script: String, _ args: [String: Any]) async throws -> JSONValue {
         guard let webView else { throw Failure("no web view is attached") }
-        return JSONValue(any: try await webView.callAsyncJavaScript(script, arguments: args, contentWorld: .page))
+        return JSONValue(any: try await webView.callAsyncJavaScript(script, arguments: args, in: nil, contentWorld: Self.world))
     }
 
     /// Starts pick mode in the page; the choice arrives as `.picked`.
@@ -461,10 +484,12 @@ public final class AgentBrowserClient {
         guard let webView else { throw Failure("no web view is attached") }
         // Agents shouldn't see their own cursor in what they capture.
         _ = try? await webView.evaluateJavaScript(
-            "document.querySelectorAll('[data-agent-cursor]').forEach(e => e.style.visibility = 'hidden'); 0")
+            "document.querySelectorAll('[data-agent-cursor]').forEach(e => e.style.visibility = 'hidden'); 0",
+            in: nil, contentWorld: Self.world)
         defer {
             webView.evaluateJavaScript(
-                "document.querySelectorAll('[data-agent-cursor]').forEach(e => e.style.visibility = ''); 0")
+                "document.querySelectorAll('[data-agent-cursor]').forEach(e => e.style.visibility = ''); 0",
+                in: nil, in: Self.world, completionHandler: nil)
         }
         if fullPage {
             let pdf = try await webView.pdf(configuration: WKPDFConfiguration())
@@ -561,7 +586,8 @@ public final class AgentBrowserClient {
         guard let cg = Self.cgImage(image), let jpeg = Self.jpeg(cg, quality: quality) else {
             throw Failure("couldn't encode a screencast frame")
         }
-        let scroll = (try? await webView.evaluateJavaScript("[scrollX, scrollY]") as? [NSNumber])?.map(\.doubleValue) ?? []
+        let scroll = (try? await webView.evaluateJavaScript("[scrollX, scrollY]", in: nil, contentWorld: Self.world)
+            as? [NSNumber])?.map(\.doubleValue) ?? []
         let metadata = ScreencastMetadata(width: Int(size.width), height: Int(size.height), deviceScaleFactor: Double(scale),
                                           scrollX: scroll.first ?? 0, scrollY: scroll.last ?? 0)
         return (jpeg, metadata)
@@ -683,6 +709,25 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
-        client?.pageReported(message.name, body)
+        let frame = message.frameInfo
+        MainActor.assumeIsolated {
+            guard let client else { return }
+            // Picks come from the helpers' world, which pages can't reach;
+            // console and network reports from the page, and only from its
+            // own origin's frames, where the embedder wants them.
+            if message.name != AgentBrowserScripts.Handler.pick {
+                guard frame.isMainFrame || Self.sameOrigin(frame.securityOrigin, client.webView?.url),
+                      client.reportsFrom?(frame.securityOrigin) ?? true else { return }
+            }
+            client.pageReported(message.name, body)
+        }
+    }
+
+    private static func sameOrigin(_ origin: WKSecurityOrigin, _ url: URL?) -> Bool {
+        guard let url, let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return false }
+        let defaultPort = scheme == "https" ? 443 : scheme == "http" ? 80 : 0
+        let port = url.port ?? defaultPort
+        let originPort = origin.port == 0 ? defaultPort : origin.port
+        return origin.protocol.lowercased() == scheme && origin.host.lowercased() == host && originPort == port
     }
 }
