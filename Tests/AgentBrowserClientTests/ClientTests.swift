@@ -41,9 +41,7 @@ final class Pipe: AgentBrowserTransport, @unchecked Sendable {
         let config = WKWebViewConfiguration()
         client.configure(config)
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300), configuration: config)
-        window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = webView
-        window.orderFrontRegardless()
+        window = OffscreenTestWindow.showing(webView, size: NSSize(width: 400, height: 300))
         client.attach(webView)
         let (browserEnd, hubEnd) = Pipe.pair()
         hub = hubEnd

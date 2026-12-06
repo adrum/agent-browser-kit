@@ -14,9 +14,7 @@ import WebKit
         let config = WKWebViewConfiguration()
         client.configure(config)
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300), configuration: config)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = webView
-        window.orderFrontRegardless()
+        let window = OffscreenTestWindow.showing(webView, size: NSSize(width: 400, height: 300))
         client.attach(webView)
         webView.loadHTMLString(html, baseURL: URL(string: "https://app.test/"))
         for _ in 0..<300 where webView.isLoading || webView.url == nil { try await Task.sleep(for: .milliseconds(10)) }
