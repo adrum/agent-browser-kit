@@ -141,6 +141,9 @@ import WebKit
         await #expect(throws: AgentBrowserClient.Failure.self) {
             _ = try await client.perform(BrowserMethod.setCookie.rawValue, ["name": .string("planted"), "domain": .string("bank.example")])
         }
+        await #expect(throws: AgentBrowserClient.Failure.self) {
+            _ = try await client.perform(BrowserMethod.setCookie.rawValue, ["name": .string("everywhere"), "domain": .string(".test")])
+        }
         _ = try await client.perform(BrowserMethod.setCookie.rawValue, ["name": .string("own"), "value": .string("1")])
         #expect(await client.cookiesForPage().contains { $0.name == "own" })
     }

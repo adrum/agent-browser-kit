@@ -699,7 +699,9 @@ public final class AgentBrowserClient {
         // storage lists and delete_cookie removes.
         let host = webView?.url?.host?.lowercased() ?? ""
         let d = cookie.domain.lowercased(), bare = d.hasPrefix(".") ? String(d.dropFirst()) : d
-        guard !host.isEmpty, host == bare || (d.hasPrefix(".") && host.hasSuffix("." + bare)) else {
+        // Never a bare TLD (".test"): every site on it would get the cookie.
+        guard !host.isEmpty, bare.contains(".") || bare == host,
+              host == bare || (d.hasPrefix(".") && host.hasSuffix("." + bare)) else {
             throw Failure("set_cookie only sets cookies for the current page's site (\(host.isEmpty ? "none" : host))")
         }
         await store.setCookie(cookie)
