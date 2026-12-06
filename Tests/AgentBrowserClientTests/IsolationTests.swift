@@ -72,17 +72,26 @@ import WebKit
         #expect(lines.contains("from-page"))
         #expect(!lines.contains("from-ad"))
 
-        // An embedder reporting only its dev sites.
+        // An embedder sending only its dev sites' reports to the hub: the
+        // browser still sees them, agents don't.
         let devOnly = AgentBrowserClient(identity: BrowserIdentity(name: "Test", device: "mac", viewport: Viewport(width: 400, height: 300)))
         devOnly.reportsFrom = { $0.host.hasSuffix(".dev-only.test") }
-        var devLines: [String] = []
+        let (browserEnd, hub) = Pipe.pair()
+        Task { try? await devOnly.run(browserEnd) }
+        _ = try await hub.receive() // hello
+        try await hub.send(FrameCoder.encode(.welcome(id: "br-dev")))
+        var local: [String] = []
         let devEvents = devOnly.events()
-        let devListen = Task { for await e in devEvents { if case .console(_, let text) = e { devLines.append(text) } } }
+        let devListen = Task { for await e in devEvents { if case .console(_, let text) = e { local.append(text) } } }
         defer { devListen.cancel() }
-        let (_, _, w2) = try await page("<script>console.log('elsewhere')</script>", client: devOnly)
+        var sent: [String] = []
+        let reader = Task { while let f = try? await hub.receive() { sent.append(f) } }
+        defer { reader.cancel() }
+        let (_, _, w2) = try await page("<script>setTimeout(() => console.log('elsewhere'), 200)</script>", client: devOnly)
         defer { w2.orderOut(nil) }
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(devLines.isEmpty)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(local.contains("elsewhere"))
+        #expect(!sent.contains { $0.contains("elsewhere") })
     }
 }
 #endif

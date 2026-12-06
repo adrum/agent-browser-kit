@@ -80,12 +80,13 @@ public final class AgentBrowserClient {
     /// Whether interactions show the agent's cursor (never in a headless
     /// browser, where no one watches), and its color.
     public var showsAgentCursor = true
-    /// Which frames' console output and network requests to report, by
-    /// their origin. They're captured in the page's own JavaScript, so a
-    /// page can make them up; a browser for development might report only
-    /// its dev sites, so what's browsed elsewhere never reaches agents. nil
-    /// reports every origin. Frames on another origin than the page's (ads,
-    /// embeds) are never reported.
+    /// Which frames' console output and network requests to send to the
+    /// hub, by their origin; the browser's own events (`events()`) still get
+    /// them all. A browser for development might send only its dev sites',
+    /// so what's browsed elsewhere never reaches agents. nil sends every
+    /// origin's. They're captured in the page's own JavaScript, so a page can
+    /// make them up; frames on another origin than the page's (ads, embeds)
+    /// are never reported at all.
     public var reportsFrom: (@MainActor (WKSecurityOrigin) -> Bool)?
     public var agentCursorColor = "#0A84FF"
     /// Settable any time, so hooks that need the web view can be set after
@@ -255,19 +256,19 @@ public final class AgentBrowserClient {
         }
     }
 
-    fileprivate func pageReported(_ name: String, _ body: [String: Any]) {
+    fileprivate func pageReported(_ name: String, _ body: [String: Any], toHub: Bool) {
         switch name {
         case AgentBrowserScripts.Handler.network:
             guard let data = try? JSONSerialization.data(withJSONObject: body),
                   let request = try? JSONDecoder().decode(NetworkRequest.self, from: data) else { return }
             emit(.network(request))
-            sendQuietly(.network(request))
+            if toHub { sendQuietly(.network(request)) }
         case AgentBrowserScripts.Handler.pick:
             emit(.picked(selector: (body["selector"] as? String).flatMap { $0.isEmpty ? nil : $0 }))
         default:
             let level = body["level"] as? String ?? "log", text = body["text"] as? String ?? ""
             emit(.console(level: level, text: text))
-            sendQuietly(.console(level: level, text: text))
+            if toHub { sendQuietly(.console(level: level, text: text)) }
         }
     }
 
@@ -715,11 +716,12 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
             // Picks come from the helpers' world, which pages can't reach;
             // console and network reports from the page, and only from its
             // own origin's frames, where the embedder wants them.
+            var toHub = true
             if message.name != AgentBrowserScripts.Handler.pick {
-                guard frame.isMainFrame || Self.sameOrigin(frame.securityOrigin, client.webView?.url),
-                      client.reportsFrom?(frame.securityOrigin) ?? true else { return }
+                guard frame.isMainFrame || Self.sameOrigin(frame.securityOrigin, client.webView?.url) else { return }
+                toHub = client.reportsFrom?(frame.securityOrigin) ?? true
             }
-            client.pageReported(message.name, body)
+            client.pageReported(message.name, body, toHub: toHub)
         }
     }
 
