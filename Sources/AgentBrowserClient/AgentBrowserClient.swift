@@ -88,6 +88,41 @@ public final class AgentBrowserClient {
     /// make them up; frames on another origin than the page's (ads, embeds)
     /// are never reported at all.
     public var reportsFrom: (@MainActor (WKSecurityOrigin) -> Bool)?
+    /// Which pages calls from the hub (agents, viewers) may use. nil allows
+    /// every page. Otherwise they can't open another page, and can't read,
+    /// run code in, capture or act on a tab that's on one; its address and
+    /// title are hidden from them too. The browser's own `perform` calls
+    /// aren't limited. about:blank is always allowed.
+    public var agentsMayUse: (@MainActor (URL) -> Bool)?
+
+    /// Whether agents may use this address (see agentsMayUse).
+    public func agentsMayUse(_ url: URL?) -> Bool {
+        guard let rule = agentsMayUse else { return true }
+        guard let url else { return true }
+        if url.absoluteString == "about:blank" { return true }
+        return rule(url)
+    }
+
+    /// Methods that don't touch the page's content: allowed on any page.
+    private static let pageless: Set<BrowserMethod> = [
+        .setViewport, .setMedia, .setColorScheme, .setDevice, .tabs, .close, .screencastStop, .blockURLs,
+        .history, .newTab, .selectTab, .closeTab,
+    ]
+
+    /// Refuses a hub call that would open, or use, a page agents may not.
+    private func checkAgentsMayUse(_ method: String, _ params: [String: JSONValue]) throws {
+        guard agentsMayUse != nil, let m = BrowserMethod(rawValue: method) else { return }
+        if m == .navigate || m == .review || m == .newTab, let target = params["url"]?.string, !target.isEmpty {
+            guard agentsMayUse(URL(string: target)) else {
+                throw Failure("this browser doesn't let agents open \(URL(string: target)?.host ?? target); the person using it can allow sites in its settings")
+            }
+            return
+        }
+        guard !Self.pageless.contains(m) else { return }
+        guard agentsMayUse(webView?.url) else {
+            throw Failure("this tab is on a site this browser doesn't let agents use; navigate to a dev site, or ask the person to allow it in the browser's settings")
+        }
+    }
     public var agentCursorColor = "#0A84FF"
     /// Settable any time, so hooks that need the web view can be set after
     /// it exists.
@@ -228,6 +263,7 @@ public final class AgentBrowserClient {
             emit(.callStarted(method: method, agent: agent))
             Task {
                 do {
+                    try checkAgentsMayUse(method, params)
                     let result = try await perform(method, params)
                     try? await send(.result(id: id, result: result))
                 } catch {
@@ -248,7 +284,9 @@ public final class AgentBrowserClient {
         guard let webView else { return }
         let url = webView.url?.absoluteString ?? "", title = webView.title ?? ""
         emit(.page(url: url, title: title, loading: webView.isLoading))
-        sendQuietly(.page(url: url, title: title, loading: webView.isLoading))
+        // A page agents may not use: they learn it's loading, not where.
+        let shown = agentsMayUse(webView.url)
+        sendQuietly(.page(url: shown ? url : "", title: shown ? title : "", loading: webView.isLoading))
         if !webView.isLoading {
             let waiters = loadWaiters
             loadWaiters = []
@@ -560,7 +598,9 @@ public final class AgentBrowserClient {
         var lastSent = clock.now - .seconds(10)
         while !Task.isCancelled {
             let started = clock.now
+            // No frames of a page agents may not use.
             if screencastUnacked.count < 2, let webView, webView.bounds.width > 0, webView.bounds.height > 0,
+               agentsMayUse(webView.url),
                let (jpeg, metadata) = try? await captureFrame(webView, options, quality),
                jpeg != last || started - lastSent >= .seconds(1), !Task.isCancelled {
                 nextFrame += 1
@@ -654,6 +694,13 @@ public final class AgentBrowserClient {
         if let secs = p["expires"]?.double { props[.expires] = Date(timeIntervalSince1970: secs) }
         guard let cookie = HTTPCookie(properties: props), let store = cookieStore else {
             throw Failure("that cookie isn't valid (it needs a name and a domain)")
+        }
+        // Only a cookie the current page's site would get, like the ones
+        // storage lists and delete_cookie removes.
+        let host = webView?.url?.host?.lowercased() ?? ""
+        let d = cookie.domain.lowercased(), bare = d.hasPrefix(".") ? String(d.dropFirst()) : d
+        guard !host.isEmpty, host == bare || (d.hasPrefix(".") && host.hasSuffix("." + bare)) else {
+            throw Failure("set_cookie only sets cookies for the current page's site (\(host.isEmpty ? "none" : host))")
         }
         await store.setCookie(cookie)
     }

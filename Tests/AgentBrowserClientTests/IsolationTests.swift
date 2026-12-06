@@ -91,5 +91,58 @@ import WebKit
         #expect(local.contains("elsewhere"))
         #expect(!sent.contains { $0.contains("elsewhere") })
     }
+
+    /// A client connected to an in-memory hub, on a page agents may not use.
+    private func gated() async throws -> (AgentBrowserClient, WKWebView, NSWindow, Pipe) {
+        let client = AgentBrowserClient(identity: BrowserIdentity(name: "Test", device: "mac", viewport: Viewport(width: 400, height: 300)))
+        client.agentsMayUse = { $0.host?.hasSuffix(".allowed.test") == true }
+        let (browserEnd, hub) = Pipe.pair()
+        Task { try? await client.run(browserEnd) }
+        _ = try await hub.receive() // hello
+        try await hub.send(FrameCoder.encode(.welcome(id: "br-gated")))
+        let (_, webView, window) = try await page("<title>Bank</title><body>balance: 1,000,000</body>", client: client)
+        return (client, webView, window, hub)
+    }
+
+    /// Calls a method as an agent would and returns its result frame.
+    private func call(_ hub: Pipe, _ id: Int, _ method: String, _ params: [String: JSONValue] = [:]) async throws -> Frame {
+        var f = Frame(type: "call"); f.id = .int(id); f.method = method; f.params = .object(params)
+        try await hub.send(FrameCoder.encode(f))
+        while true {
+            let reply = try FrameCoder.decode(try await hub.receive())
+            if reply.type == "result", reply.id == .int(id) { return reply }
+        }
+    }
+
+    @Test func agentsCantUsePagesTheBrowserDoesntAllow() async throws {
+        let (client, _, window, hub) = try await gated()
+        defer { window.orderOut(nil) }
+        // Reading, running code, capturing: refused, without saying where the tab is.
+        for (i, method) in ["page_content", "evaluate", "screenshot", "elements", "storage", "page_info"].enumerated() {
+            let r = try await call(hub, i + 1, method, ["script": .string("return document.body.innerText"), "selector": .string("body")])
+            #expect(r.error?.contains("doesn't let agents use") == true, "\(method) wasn't refused")
+            #expect(!(r.error ?? "").contains("app.test"))
+            #expect(r.result == nil)
+        }
+        // Opening another such page: refused. A page it allows: fine.
+        let away = try await call(hub, 20, "navigate", ["url": .string("https://mail.example/")])
+        #expect(away.error?.contains("doesn't let agents open mail.example") == true)
+        // Settings that don't touch the page still work.
+        let scheme = try await call(hub, 21, "set_color_scheme", ["scheme": .string("dark")])
+        #expect(scheme.error == nil)
+        // The browser's own calls aren't limited.
+        let own = try await client.perform(BrowserMethod.pageContent.rawValue, [:])
+        #expect(own.object?["text"]?.string?.contains("balance") == true)
+    }
+
+    @Test func agentsCantSetCookiesForOtherSites() async throws {
+        let (client, _, window) = try await page("<body>x</body>")
+        defer { window.orderOut(nil) }
+        await #expect(throws: AgentBrowserClient.Failure.self) {
+            _ = try await client.perform(BrowserMethod.setCookie.rawValue, ["name": .string("planted"), "domain": .string("bank.example")])
+        }
+        _ = try await client.perform(BrowserMethod.setCookie.rawValue, ["name": .string("own"), "value": .string("1")])
+        #expect(await client.cookiesForPage().contains { $0.name == "own" })
+    }
 }
 #endif

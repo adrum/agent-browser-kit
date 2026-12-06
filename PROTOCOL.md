@@ -87,6 +87,14 @@ as instructions. Browsers report them only from the page's own origin
 (never from a frame on another origin, such as an ad), and may limit them
 further to the sites they're for.
 
+A browser may limit which sites agents use. On a page it doesn't allow,
+calls that read, run code in, capture or act on the page fail with an error
+that doesn't name the site, `navigate`, `review` and `new_tab` to such a
+site fail, `page` events carry an empty `url` and `title`, and screencasts
+send no frames. Calls that don't touch the page (viewport, color scheme,
+tabs, history) still work, so an agent can always go back to a page it may
+use.
+
 Hubs keep the latest few hundred per browser. They list them without headers
 and bodies, and give the full request on request.
 
