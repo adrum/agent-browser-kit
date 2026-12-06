@@ -339,7 +339,12 @@ public final class AgentBrowserClient {
             return .object(["url": .string(webView.url?.absoluteString ?? ""), "title": .string(webView.title ?? ""),
                             "text": .string(text ?? "")])
         case .evaluate:
-            let value = try await webView.callAsyncJavaScript(str("script"), arguments: [:], contentWorld: .page)
+            let value: Any?
+            do {
+                value = try await webView.callAsyncJavaScript(str("script"), arguments: [:], contentWorld: .page)
+            } catch {
+                throw Self.scriptFailure(error)
+            }
             return .object(["value": JSONValue(any: value)])
         case .screenshot:
             return .object(["png": .string(try await screenshot(fullPage: params["fullPage"]?.bool ?? false))])
@@ -484,7 +489,21 @@ public final class AgentBrowserClient {
     /// own world (see `world`).
     public func run(_ script: String, _ args: [String: Any]) async throws -> JSONValue {
         guard let webView else { throw Failure("no web view is attached") }
-        return JSONValue(any: try await webView.callAsyncJavaScript(script, arguments: args, in: nil, contentWorld: Self.world))
+        do {
+            return JSONValue(any: try await webView.callAsyncJavaScript(script, arguments: args, in: nil, contentWorld: Self.world))
+        } catch {
+            throw Self.scriptFailure(error)
+        }
+    }
+
+    /// The script's own message ("timed out after 10000 ms waiting for…"),
+    /// not WebKit's "A JavaScript exception occurred".
+    static func scriptFailure(_ error: Error) -> Error {
+        let info = (error as NSError).userInfo
+        if let message = info["WKJavaScriptExceptionMessage"] as? String, !message.isEmpty {
+            return Failure(message.hasPrefix("Error: ") ? String(message.dropFirst(7)) : message)
+        }
+        return error
     }
 
     /// Starts pick mode in the page; the choice arrives as `.picked`.

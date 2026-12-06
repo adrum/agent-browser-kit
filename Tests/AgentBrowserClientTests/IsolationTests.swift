@@ -147,5 +147,22 @@ import WebKit
         _ = try await client.perform(BrowserMethod.setCookie.rawValue, ["name": .string("own"), "value": .string("1")])
         #expect(await client.cookiesForPage().contains { $0.name == "own" })
     }
+
+    @Test func scriptErrorsSayWhatWentWrong() async throws {
+        let (client, _, window) = try await page("<body>x</body>")
+        defer { window.orderOut(nil) }
+        do {
+            _ = try await client.perform(BrowserMethod.waitFor.rawValue, ["selector": .string("#never"), "timeout": .number(200)])
+            Issue.record("wait_for should have timed out")
+        } catch {
+            #expect(error.localizedDescription.contains("timed out after 200 ms waiting for #never"))
+        }
+        do {
+            _ = try await client.perform(BrowserMethod.evaluate.rawValue, ["script": .string("throw new Error('boom here')")])
+            Issue.record("evaluate should have thrown")
+        } catch {
+            #expect(error.localizedDescription.contains("boom here"))
+        }
+    }
 }
 #endif
