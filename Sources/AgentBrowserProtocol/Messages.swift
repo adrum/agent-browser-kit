@@ -28,11 +28,14 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
     /// Whether the browser has tabs (see PROTOCOL.md, Tabs).
     public var tabs: Bool
     public var clientVersion: String?
+    /// Which app the browser is ("acme-browser", "acme-ide", …), so a hub
+    /// can tell apps apart and prefer one.
+    public var app: String?
     public var viewport: Viewport
 
     public init(name: String, device: String, platform: String? = nil, model: String? = nil,
                 remote: Bool = false, headless: Bool = false, engine: String? = nil, tabs: Bool = false,
-                clientVersion: String? = nil, viewport: Viewport) {
+                clientVersion: String? = nil, app: String? = nil, viewport: Viewport) {
         self.name = name
         self.device = device
         self.platform = platform
@@ -42,6 +45,7 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
         self.engine = engine
         self.tabs = tabs
         self.clientVersion = clientVersion
+        self.app = app
         self.viewport = viewport
     }
 }
@@ -128,6 +132,8 @@ public struct Frame: Codable, Sendable {
     /// hello: the browser has tabs. tabs event: the tabs.
     public var hasTabs: Bool?
     public var clientVersion: String?
+    /// hello: the app (see BrowserIdentity.app).
+    public var app: String?
     public var viewport: Viewport?
     // page
     public var url: String?
@@ -161,7 +167,7 @@ public struct Frame: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, id, method, params, result, error, protocolVersion, name, device, platform, model, remote, headless
-        case engine, clientVersion, viewport, url, title, loading, level, text, width, height, request
+        case engine, clientVersion, app, viewport, url, title, loading, level, text, width, height, request
         case frameId, data, metadata, browser, browsers, screencast, opened, tab, agent, state, note
         case tabsField = "tabs"
     }
@@ -183,6 +189,7 @@ public struct Frame: Codable, Sendable {
         headless = try c.decodeIfPresent(Bool.self, forKey: .headless)
         engine = try c.decodeIfPresent(String.self, forKey: .engine)
         clientVersion = try c.decodeIfPresent(String.self, forKey: .clientVersion)
+        app = try c.decodeIfPresent(String.self, forKey: .app)
         viewport = try c.decodeIfPresent(Viewport.self, forKey: .viewport)
         url = try c.decodeIfPresent(String.self, forKey: .url)
         title = try c.decodeIfPresent(String.self, forKey: .title)
@@ -225,6 +232,7 @@ public struct Frame: Codable, Sendable {
         try c.encodeIfPresent(headless, forKey: .headless)
         try c.encodeIfPresent(engine, forKey: .engine)
         try c.encodeIfPresent(clientVersion, forKey: .clientVersion)
+        try c.encodeIfPresent(app, forKey: .app)
         try c.encodeIfPresent(viewport, forKey: .viewport)
         try c.encodeIfPresent(url, forKey: .url)
         try c.encodeIfPresent(title, forKey: .title)
@@ -256,6 +264,7 @@ public struct Frame: Codable, Sendable {
         f.protocolVersion = AgentBrowserProtocolVersion.current
         f.name = identity.name; f.device = identity.device; f.platform = identity.platform
         f.model = identity.model; f.remote = identity.remote; f.clientVersion = identity.clientVersion
+        f.app = identity.app
         if identity.headless { f.headless = true }
         f.engine = identity.engine
         if identity.tabs { f.hasTabs = true }
@@ -346,7 +355,7 @@ public struct Frame: Codable, Sendable {
         guard type == "hello" else { return nil }
         return BrowserIdentity(name: name ?? "Browser", device: device ?? "other", platform: platform, model: model,
                                remote: remote ?? false, headless: headless ?? false, engine: engine,
-                               tabs: hasTabs ?? false, clientVersion: clientVersion,
+                               tabs: hasTabs ?? false, clientVersion: clientVersion, app: app,
                                viewport: viewport ?? Viewport(width: 0, height: 0))
     }
 }

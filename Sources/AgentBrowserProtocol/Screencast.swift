@@ -157,6 +157,8 @@ public struct BrowserSummary: Codable, Sendable, Equatable, Identifiable {
     public var engine: String
     public var headless: Bool
     public var remote: Bool
+    /// The app, when the browser said (BrowserIdentity.app).
+    public var app: String?
     public var url: String
     public var title: String
     public var loading: Bool
@@ -170,6 +172,7 @@ public struct BrowserSummary: Codable, Sendable, Equatable, Identifiable {
         engine = identity.engine ?? "webkit"
         headless = identity.headless
         remote = identity.remote
+        app = identity.app
         self.url = url
         self.title = title
         self.loading = loading
@@ -187,6 +190,7 @@ public struct BrowserSummary: Codable, Sendable, Equatable, Identifiable {
         engine = try c.decodeIfPresent(String.self, forKey: .engine).flatMap { $0.isEmpty ? nil : $0 } ?? "webkit"
         headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
         remote = try c.decodeIfPresent(Bool.self, forKey: .remote) ?? false
+        app = try c.decodeIfPresent(String.self, forKey: .app)
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         loading = try c.decodeIfPresent(Bool.self, forKey: .loading) ?? false

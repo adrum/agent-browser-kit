@@ -12,6 +12,14 @@ import Testing
         #expect(back.identity == me)
     }
 
+    @Test func helloSaysWhichAppItIs() throws {
+        let me = BrowserIdentity(name: "Mac", device: "mac", app: "acme-browser", viewport: Viewport(width: 800, height: 600))
+        let text = try FrameCoder.encode(.hello(me))
+        #expect(text.contains(#""app":"acme-browser""#))
+        #expect(try FrameCoder.decode(text).identity?.app == "acme-browser")
+        #expect(BrowserSummary(id: "br-1", identity: me).app == "acme-browser")
+    }
+
     @Test func callIDsAreNumbersOrStrings() throws {
         let call = try FrameCoder.decode(#"{"type":"call","id":7,"method":"navigate","params":{"url":"https://a.test/"}}"#)
         #expect(call.id == .int(7))

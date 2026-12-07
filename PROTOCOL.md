@@ -39,6 +39,10 @@ browser, and never send it a review.
 A browser that has tabs adds `"tabs": true` (see Tabs). Without it a hub
 treats the browser as having one tab.
 
+A browser may say which app it is with `"app"`, such as `"acme-browser"`
+or `"acme-ide"`, so a hub can tell apps apart (two WebKit browsers look
+alike otherwise) and prefer one. Hubs pass it on in browser lists.
+
 `engine` names the rendering engine: `webkit` (the default when omitted),
 `chromium`, `webview2` or another lowercase name. A hub passes it on to
 agents and viewers so they can label the browser; it changes nothing else.
