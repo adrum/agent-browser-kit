@@ -337,6 +337,25 @@ hub tells it: the next result the hub returns for that browser carries
 `"tabOpened": { "id", "url" }` beside its own fields, for a tab the page
 opened since the agent's previous call.
 
+### An agent's own tab
+
+So agents don't take over the page the person is on, or each other's, a
+browser with tabs may give each agent a tab of its own, by the `agent` on
+its calls (its `session`, else its `kind` and `name`):
+
+- An agent's first `navigate` without `tab` opens a tab for it, or takes the
+  active tab if that one is blank and no one's. Its later calls without
+  `tab` go to that tab.
+- A tab an agent opens with `new_tab` is its own, and the latest one is
+  where its calls without `tab` go.
+- Until an agent has a tab, its calls without `tab` act on the active tab,
+  the page the person is looking at, so "look at this page" still works.
+- In `tabs` results and events, a tab that belongs to an agent carries
+  `agent` (`{ kind, name, session }`); in the answer to an agent's own
+  `tabs` call, its tabs also carry `"mine": true`.
+
+When the tab closes, the agent's next `navigate` opens another.
+
 A hub answers `tabs` itself for a browser without tabs, with one tab whose
 id is `"main"`, and refuses `new_tab`, `select_tab` and `close_tab` for it.
 Viewers see `tabs` events like other events, and can call these methods.

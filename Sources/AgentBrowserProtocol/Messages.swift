@@ -402,9 +402,16 @@ public struct TabInfo: Codable, Sendable, Equatable, Identifiable {
     public var title: String
     public var loading: Bool
     public var active: Bool
+    /// The agent the tab belongs to: the one that opened it, or that it was
+    /// given to (see PROTOCOL.md, An agent's own tab).
+    public var agent: AgentInfo?
+    /// In an answer to an agent's own call: whether this is that agent's tab.
+    public var mine: Bool?
 
-    public init(id: String, url: String = "", title: String = "", loading: Bool = false, active: Bool = false) {
+    public init(id: String, url: String = "", title: String = "", loading: Bool = false, active: Bool = false,
+                agent: AgentInfo? = nil, mine: Bool? = nil) {
         self.id = id; self.url = url; self.title = title; self.loading = loading; self.active = active
+        self.agent = agent; self.mine = mine
     }
 }
 
