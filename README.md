@@ -32,7 +32,7 @@ showing a Chromium page running on the Mac, and lets them use it.
 Requires Swift 6 and iOS 18, macOS 15 or visionOS 2.
 
 ```swift
-.package(url: "https://github.com/adrum/agent-browser-kit", from: "0.7.1")
+.package(url: "https://github.com/adrum/agent-browser-kit", from: "0.8.0")
 ```
 
 ## A browser
