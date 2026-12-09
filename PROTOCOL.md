@@ -232,6 +232,41 @@ not drop one just because no browser is connected:
 Review states are `queued`, `delivered`, `expired` and `failed` (the browser
 answered with an error).
 
+### The checklist
+
+Reviews make up the person's checklist: things agents asked them to look
+at, which they check off. All of it is additive; older browsers and hubs
+keep working.
+
+- **`review` params** gain `id`, the checklist item's id, and `agent`, the
+  asking agent's name (or kind). A browser opens `url` as before and
+  remembers which tab it opened it in, by `id`.
+- **Hub → browser `checklist`**, on connect and on every change: that
+  browser's own items, newest first. That means reviews delivered to it, plus
+  queued or expired ones aimed at its name or at any browser. Headless
+  browsers and viewers get none.
+
+  ```json
+  { "type": "checklist", "items": [
+    { "id": "rv-12", "url": "https://app.test/billing", "note": "Check the new totals",
+      "agent": "claude-code", "state": "delivered", "verdict": null, "comment": null,
+      "requestedAt": "2026-12-08T20:40:00-05:00" } ] }
+  ```
+
+  `state` is `queued`, `delivered`, `checked` or `expired` (failed reviews
+  drop out). A checked item has `verdict` `done` or `problem`, and
+  `comment`, the person's note. Hubs keep the newest 50, and forget a review
+  24 hours after it was requested.
+- **Browser → hub `review_done`**, when the person checks an item off:
+
+  ```json
+  { "type": "review_done", "id": "rv-12", "state": "done", "note": "optional comment" }
+  ```
+
+  The hub records it (the agent's `review_status` shows the verdict and
+  comment) and sends every browser its updated checklist. It ignores an id it
+  didn't deliver to that browser, and doesn't reply.
+
 ## Viewers
 
 A viewer shows a browser to the person and lets them use it: a phone showing

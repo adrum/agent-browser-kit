@@ -36,7 +36,10 @@ public final class AgentBrowserClient {
         case disconnected(String?)
         /// An agent asked the user to look at a page (request_review). The
         /// client has already loaded it; show the note prominently.
-        case review(url: URL, note: String)
+        case review(url: URL, note: String, id: String?, agent: String?)
+        /// The person's checklist changed (the hub sends it on connect and on
+        /// every change), newest first.
+        case checklist([ChecklistItem])
         case page(url: String, title: String, loading: Bool)
         /// An agent just called a method ("navigate", "screenshot", …).
         case activity(method: String)
@@ -240,6 +243,11 @@ public final class AgentBrowserClient {
         try await transport.send(try FrameCoder.encode(frame))
     }
 
+    /// Checks an item off the person's checklist: the hub tells the agent.
+    public func reviewDone(id: String, verdict: ChecklistItem.Verdict, comment: String? = nil) async throws {
+        try await send(.reviewDone(id: id, state: verdict, note: comment))
+    }
+
     private func sendQuietly(_ frame: Frame) {
         Task { try? await send(frame) }
     }
@@ -254,6 +262,8 @@ public final class AgentBrowserClient {
             pageChanged()
         case "screencast_ack":
             if let n = frame.frameId { screencastUnacked.remove(n) }
+        case "checklist":
+            emit(.checklist(frame.items ?? []))
         case "call":
             guard let id = frame.id else { return }
             let method = frame.method ?? ""
@@ -418,7 +428,7 @@ public final class AgentBrowserClient {
             guard !identity.headless else { throw Failure("a headless browser can't show a review; nobody sees it") }
             guard let url = URL(string: str("url")) else { throw Failure("review needs a URL") }
             hooks.show(true)
-            emit(.review(url: url, note: str("note")))
+            emit(.review(url: url, note: str("note"), id: params["id"]?.string, agent: params["agent"]?.string))
             webView.load(URLRequest(url: url))
             return .object([:])
         case .dom:

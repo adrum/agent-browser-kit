@@ -164,11 +164,13 @@ public struct Frame: Codable, Sendable {
     public var opened: TabOpened?
     /// The tab an event is from (nil: the active tab).
     public var tab: String?
+    // checklist: the person's checklist, from the hub
+    public var items: [ChecklistItem]?
 
     enum CodingKeys: String, CodingKey {
         case type, id, method, params, result, error, protocolVersion, name, device, platform, model, remote, headless
         case engine, clientVersion, app, viewport, url, title, loading, level, text, width, height, request
-        case frameId, data, metadata, browser, browsers, screencast, opened, tab, agent, state, note
+        case frameId, data, metadata, browser, browsers, screencast, opened, tab, agent, state, note, items
         case tabsField = "tabs"
     }
 
@@ -210,6 +212,7 @@ public struct Frame: Codable, Sendable {
         agent = try c.decodeIfPresent(AgentInfo.self, forKey: .agent)
         state = try c.decodeIfPresent(String.self, forKey: .state)
         note = try c.decodeIfPresent(String.self, forKey: .note)
+        items = try? c.decodeIfPresent([ChecklistItem].self, forKey: .items)
         // "tabs" is a flag in hello and a list in a tabs event.
         if type == "hello" { hasTabs = try c.decodeIfPresent(Bool.self, forKey: .tabsField) }
         else { tabList = try? c.decodeIfPresent([TabInfo].self, forKey: .tabsField) }
@@ -253,6 +256,7 @@ public struct Frame: Codable, Sendable {
         try c.encodeIfPresent(agent, forKey: .agent)
         try c.encodeIfPresent(state, forKey: .state)
         try c.encodeIfPresent(note, forKey: .note)
+        try c.encodeIfPresent(items, forKey: .items)
         if type == "hello" { try c.encodeIfPresent(hasTabs, forKey: .tabsField) }
         else { try c.encodeIfPresent(tabList, forKey: .tabsField) }
     }
@@ -338,6 +342,16 @@ public struct Frame: Codable, Sendable {
     }
 
     /// A hub's word on what an agent is doing.
+    /// The person checked an item off the checklist: "done" or "problem",
+    /// with an optional comment.
+    public static func reviewDone(id: String, state: ChecklistItem.Verdict, note: String? = nil) -> Frame {
+        var f = Frame(type: "review_done")
+        f.id = .string(id)
+        f.state = state.rawValue
+        f.note = note
+        return f
+    }
+
     public static func agentState(_ agent: AgentInfo, state: AgentState, tab: String? = nil, note: String? = nil) -> Frame {
         var f = Frame(type: "agent"); f.agent = agent; f.state = state.rawValue; f.tab = tab; f.note = note; return f
     }
@@ -461,4 +475,79 @@ public struct AgentInfo: Codable, Sendable, Hashable {
 /// What an agent is doing.
 public enum AgentState: String, Codable, Sendable {
     case working, done, idle, waiting
+}
+
+
+/// One thing an agent asked the person to look at (a review), on their
+/// checklist: queued until it reaches a browser, delivered there, checked
+/// off by the person (done, or a problem with a comment), or expired. The
+/// hub sends a browser its own items, newest first, in a `checklist` frame.
+public struct ChecklistItem: Codable, Sendable, Equatable, Identifiable {
+    public enum State: String, Codable, Sendable { case queued, delivered, checked, expired }
+    public enum Verdict: String, Codable, Sendable { case done, problem }
+
+    public var id: String
+    public var url: String
+    public var note: String
+    /// The agent that asked, by name (or kind).
+    public var agent: String?
+    public var state: State
+    public var verdict: Verdict?
+    /// The person's comment, with a problem.
+    public var comment: String?
+    public var requestedAt: Date?
+
+    public init(id: String, url: String, note: String = "", agent: String? = nil, state: State = .delivered,
+                verdict: Verdict? = nil, comment: String? = nil, requestedAt: Date? = nil) {
+        self.id = id; self.url = url; self.note = note; self.agent = agent; self.state = state
+        self.verdict = verdict; self.comment = comment; self.requestedAt = requestedAt
+    }
+
+    /// Still waiting for the person.
+    public var isOpen: Bool { state == .queued || state == .delivered }
+
+    enum CodingKeys: String, CodingKey { case id, url, note, agent, state, verdict, comment, requestedAt }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        agent = try c.decodeIfPresent(String.self, forKey: .agent)
+        // An unknown state from a newer hub reads as delivered.
+        state = (try? c.decodeIfPresent(State.self, forKey: .state)) ?? .delivered
+        verdict = try? c.decodeIfPresent(Verdict.self, forKey: .verdict)
+        comment = try c.decodeIfPresent(String.self, forKey: .comment)
+        // RFC 3339 text, or seconds or milliseconds since 1970.
+        if let text = try? c.decodeIfPresent(String.self, forKey: .requestedAt) {
+            requestedAt = ISO8601DateFormatter.flexible(text)
+        } else if let n = try? c.decodeIfPresent(Double.self, forKey: .requestedAt) {
+            requestedAt = Date(timeIntervalSince1970: n > 1e12 ? n / 1000 : n)
+        } else {
+            requestedAt = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(url, forKey: .url)
+        try c.encode(note, forKey: .note)
+        try c.encodeIfPresent(agent, forKey: .agent)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(verdict, forKey: .verdict)
+        try c.encodeIfPresent(comment, forKey: .comment)
+        try c.encodeIfPresent(requestedAt.map { ISO8601DateFormatter().string(from: $0) }, forKey: .requestedAt)
+    }
+}
+
+extension ISO8601DateFormatter {
+    /// RFC 3339, with or without fractional seconds.
+    static func flexible(_ text: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: text) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: text)
+    }
 }
