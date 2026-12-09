@@ -36,6 +36,9 @@ A browser with no window anyone sees, opened for an agent's own use, adds
 `"headless": true`. Hubs use it only when it's named, never as the default
 browser, and never send it a review.
 
+A browser that can open headless WebKit browsers for agents adds
+`"hostsHeadless": true` (see Hosting headless browsers).
+
 A browser that has tabs adds `"tabs": true` (see Tabs). Without it a hub
 treats the browser as having one tab.
 
@@ -174,6 +177,7 @@ Results are objects unless noted. "page info" means
 | `performance` | | navigation timing, Web Vitals (LCP, FCP, CLS, INP), long tasks and resources by type |
 | `block_urls` | `patterns`: URL substrings; empty unblocks | `{ blocking }` |
 | `close` | | empty; then the browser disconnects and goes away. Headless browsers only; others answer with an error |
+| `open_headless` | `name` | empty, once the headless browser has started; see Hosting headless browsers. Only to a browser whose hello says `hostsHeadless` |
 | `screencast_start` | `maxWidth`, `maxHeight` (image pixels), `quality` (JPEG, 1–100, default 60), `everyNthFrame` (default 1) | empty; `screencast_frame` events follow. Starting again replaces the settings |
 | `screencast_stop` | | empty |
 | `dispatch_input` | `events`: input events (below), applied in order | `{ dispatched }`, the number applied |
@@ -266,6 +270,29 @@ keep working.
   The hub records it (the agent's `review_status` shows the verdict and
   comment) and sends every browser its updated checklist. It ignores an id it
   didn't deliver to that browser, and doesn't reply.
+
+## Hosting headless browsers
+
+A browser whose hello says `"hostsHeadless": true` can open headless WebKit
+browsers for agents, so a hub doesn't need its own engine for them. The hub
+asks with `open_headless`:
+
+```json
+{ "type": "call", "id": 12, "method": "open_headless", "params": { "name": "headless-3f9a2c" } }
+```
+
+The hub always sends `name`. The host starts an offscreen browser and
+answers `{}` right away, or an error if it can't (a limit, a missing
+permission). It doesn't wait for the new browser or send its id: the new
+browser connects to the hub on its own, with hello `"name": "<name>",
+"headless": true`, and that connection is the real result. A hub waits a
+while for a browser by that name to join, and may try another host if
+none does.
+
+The headless browser is then an ordinary headless browser: `close` tears it
+down and it leaves the hub. Hubs cap how many headless browsers exist; a
+host needn't keep its own limit. A host never sends `hostsHeadless` from a
+headless browser.
 
 ## Viewers
 

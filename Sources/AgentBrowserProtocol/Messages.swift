@@ -25,6 +25,9 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
     /// The rendering engine: "webkit" (nil means webkit), "chromium",
     /// "webview2", …
     public var engine: String?
+    /// The browser can open headless WebKit browsers for agents when the hub
+    /// calls `open_headless` (see PROTOCOL.md, Hosting headless browsers).
+    public var hostsHeadless: Bool
     /// Whether the browser has tabs (see PROTOCOL.md, Tabs).
     public var tabs: Bool
     public var clientVersion: String?
@@ -35,7 +38,7 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
 
     public init(name: String, device: String, platform: String? = nil, model: String? = nil,
                 remote: Bool = false, headless: Bool = false, engine: String? = nil, tabs: Bool = false,
-                clientVersion: String? = nil, app: String? = nil, viewport: Viewport) {
+                clientVersion: String? = nil, app: String? = nil, hostsHeadless: Bool = false, viewport: Viewport) {
         self.name = name
         self.device = device
         self.platform = platform
@@ -43,10 +46,28 @@ public struct BrowserIdentity: Codable, Sendable, Equatable {
         self.remote = remote
         self.headless = headless
         self.engine = engine
+        self.hostsHeadless = hostsHeadless
         self.tabs = tabs
         self.clientVersion = clientVersion
         self.app = app
         self.viewport = viewport
+    }
+
+    // Fields added after 0.1 decode as absent when missing.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        device = try c.decode(String.self, forKey: .device)
+        platform = try c.decodeIfPresent(String.self, forKey: .platform)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        remote = try c.decodeIfPresent(Bool.self, forKey: .remote) ?? false
+        headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
+        engine = try c.decodeIfPresent(String.self, forKey: .engine)
+        hostsHeadless = try c.decodeIfPresent(Bool.self, forKey: .hostsHeadless) ?? false
+        tabs = try c.decodeIfPresent(Bool.self, forKey: .tabs) ?? false
+        clientVersion = try c.decodeIfPresent(String.self, forKey: .clientVersion)
+        app = try c.decodeIfPresent(String.self, forKey: .app)
+        viewport = try c.decode(Viewport.self, forKey: .viewport)
     }
 }
 
@@ -129,6 +150,8 @@ public struct Frame: Codable, Sendable {
     public var remote: Bool?
     public var headless: Bool?
     public var engine: String?
+    /// hello: the browser can host headless browsers.
+    public var hostsHeadless: Bool?
     /// hello: the browser has tabs. tabs event: the tabs.
     public var hasTabs: Bool?
     public var clientVersion: String?
@@ -169,7 +192,7 @@ public struct Frame: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, id, method, params, result, error, protocolVersion, name, device, platform, model, remote, headless
-        case engine, clientVersion, app, viewport, url, title, loading, level, text, width, height, request
+        case engine, hostsHeadless, clientVersion, app, viewport, url, title, loading, level, text, width, height, request
         case frameId, data, metadata, browser, browsers, screencast, opened, tab, agent, state, note, items
         case tabsField = "tabs"
     }
@@ -190,6 +213,7 @@ public struct Frame: Codable, Sendable {
         remote = try c.decodeIfPresent(Bool.self, forKey: .remote)
         headless = try c.decodeIfPresent(Bool.self, forKey: .headless)
         engine = try c.decodeIfPresent(String.self, forKey: .engine)
+        hostsHeadless = try c.decodeIfPresent(Bool.self, forKey: .hostsHeadless)
         clientVersion = try c.decodeIfPresent(String.self, forKey: .clientVersion)
         app = try c.decodeIfPresent(String.self, forKey: .app)
         viewport = try c.decodeIfPresent(Viewport.self, forKey: .viewport)
@@ -234,6 +258,7 @@ public struct Frame: Codable, Sendable {
         try c.encodeIfPresent(remote, forKey: .remote)
         try c.encodeIfPresent(headless, forKey: .headless)
         try c.encodeIfPresent(engine, forKey: .engine)
+        try c.encodeIfPresent(hostsHeadless, forKey: .hostsHeadless)
         try c.encodeIfPresent(clientVersion, forKey: .clientVersion)
         try c.encodeIfPresent(app, forKey: .app)
         try c.encodeIfPresent(viewport, forKey: .viewport)
@@ -271,6 +296,7 @@ public struct Frame: Codable, Sendable {
         f.app = identity.app
         if identity.headless { f.headless = true }
         f.engine = identity.engine
+        if identity.hostsHeadless { f.hostsHeadless = true }
         if identity.tabs { f.hasTabs = true }
         f.viewport = identity.viewport
         return f
@@ -370,6 +396,7 @@ public struct Frame: Codable, Sendable {
         return BrowserIdentity(name: name ?? "Browser", device: device ?? "other", platform: platform, model: model,
                                remote: remote ?? false, headless: headless ?? false, engine: engine,
                                tabs: hasTabs ?? false, clientVersion: clientVersion, app: app,
+                               hostsHeadless: hostsHeadless ?? false,
                                viewport: viewport ?? Viewport(width: 0, height: 0))
     }
 }

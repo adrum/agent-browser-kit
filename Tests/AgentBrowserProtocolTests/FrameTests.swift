@@ -20,6 +20,18 @@ import Testing
         #expect(BrowserSummary(id: "br-1", identity: me).app == "acme-browser")
     }
 
+    @Test func helloSaysItHostsHeadlessBrowsers() throws {
+        let host = BrowserIdentity(name: "Mac", device: "mac", hostsHeadless: true, viewport: Viewport(width: 800, height: 600))
+        let text = try FrameCoder.encode(.hello(host))
+        #expect(text.contains(#""hostsHeadless":true"#))
+        #expect(try FrameCoder.decode(text).identity?.hostsHeadless == true)
+        let plain = BrowserIdentity(name: "Phone", device: "iphone", viewport: Viewport(width: 393, height: 852))
+        #expect(!(try FrameCoder.encode(.hello(plain))).contains("hostsHeadless"))
+        // An identity saved before the field existed still decodes.
+        let old = try JSONDecoder().decode(BrowserIdentity.self, from: Data(#"{"name":"Old","device":"mac","remote":false,"headless":false,"tabs":false,"viewport":{"width":1,"height":1}}"#.utf8))
+        #expect(!old.hostsHeadless)
+    }
+
     @Test func callIDsAreNumbersOrStrings() throws {
         let call = try FrameCoder.decode(#"{"type":"call","id":7,"method":"navigate","params":{"url":"https://a.test/"}}"#)
         #expect(call.id == .int(7))
