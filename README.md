@@ -118,6 +118,21 @@ the agent. The hub runs each browser's screencast for all its viewers at
 once and drops frames for a slow one, so a phone on a poor connection
 doesn't slow the browser down.
 
+## Rust
+
+`rust/` is a client for browsers that aren't a `WKWebView` (WebView2, WPE
+WebKit, a Chromium embed): the crate `agent-browser-kit`. Implement its
+`Browser` trait for your tabs (load a page, run a script, take a
+screenshot) and `Client::connect` answers the hub's calls with the same page
+scripts as the Swift client, read from `Sources/AgentBrowserScripts`. An
+engine without `window.webkit.messageHandlers` injects
+`scripts::message_shim` first and passes what it posts to
+`Handle::page_message`.
+
+```toml
+agent-browser-kit = { git = "https://github.com/adrum/agent-browser-kit" }
+```
+
 ## Protocol
 
 [PROTOCOL.md](PROTOCOL.md) describes the frames and every method, for writing
